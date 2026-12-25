@@ -84,6 +84,8 @@ export type {
 export type {
   RouteSchema,
   RouteResponseSchema,
+  RouteStreamEvent,
+  RouteStreamSchema,
   RouteThrowsSchema,
 } from "./types/schema.js";
 export type {
@@ -129,6 +131,7 @@ export type {
   ClientManifestRoute,
   ClientManifestRoutesByPath,
   ClientManifestSchema,
+  ClientManifestStream,
   ClientManifestThrowEntry,
   RouteManifestSource,
 } from "./client-manifest.js";

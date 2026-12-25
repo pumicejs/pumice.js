@@ -189,8 +189,10 @@ export class Server<
    * New connections are refused at once and idle keep-alive connections are
    * closed. Requests under way finish and get their answers, each with
    * `Connection: close`, and the promise resolves when the last connection has
-   * ended. It waits as long as they take: race it against your own deadline
-   * if the process has one. Resolves at once when the server isn't listening;
+   * ended. It waits as long as they take: race it against your own deadline if
+   * the process has one. Only event streams (`.stream(...)`) are cut off, since
+   * they could go on for ever: their `c.signal` aborts, and clients see a stream
+   * without its end. Resolves at once when the server isn't listening;
    * calling it again while it closes returns the same promise. `listen()` may
    * bind again afterwards.
    *
@@ -213,7 +215,9 @@ export class Server<
       for (const response of this.answering) {
         endsConnection(response);
       }
+      this.routes.streams.close();
     }).finally(() => {
+      this.routes.streams.reopen();
       this.listener = undefined;
       this.closing = undefined;
     });
@@ -301,6 +305,7 @@ export class Server<
    *         ├── .schema({...})       // body / query / headers / response / throws / file(s)
    *         ├── .body(...) / .query(...) / .headers(...)
    *         ├── .response(...) / .throws(...)
+   *         ├── .stream({...})       // server-sent events, in place of .response(...)
    *         ├── .file(...) / .files(...) // multipart upload contracts (non-GET only)
    *         └── .handle((c) => ...)  // finalize and register
    * ```

@@ -9,7 +9,7 @@
 | `src/builders/` | The fluent builders: `ServerBuilder`, the route chain (`route.ts`, mostly types), procedures, middleware. They collect a definition and hand it to the manager. |
 | `src/managers/routes.ts` | Discovery (walk, sort, import), registration (path, middlewares, manifest entry) and the per-request pipeline. Owns the declared models, so every route schema is serialized against them. |
 | `src/schema/` | `runtime.ts`: request validation, coercion, multipart extraction, error normalization, the check of a thrown error. `throws.ts`: the `throws` contract of a route, merged from its procedures' and its own. `guards.ts`: the duck-typed shape checks shared by runtime and manifest. `models.ts`: the model registry and how a schema is recognised as a model. `json-schema.ts`: Zod → JSON Schema for the manifests, with models as refs. |
-| `src/http/` | The JSON envelope (`json-envelope.ts`), the body limit (`body-limit.ts`) and the request ID on the context and in log lines (`request-id.ts`). |
+| `src/http/` | The JSON envelope (`json-envelope.ts`), the body limit (`body-limit.ts`), event streams (`event-stream.ts`: running a `.stream()` handler, its pings and errors, and the open streams `close()` ends) and the request ID on the context and in log lines (`request-id.ts`). |
 | `src/client-manifest.ts` | Turns registered routes and the declared models into the client manifest, and the types both manifests share. |
 | `src/config/routes.ts` | `mergeRouteConfig`: server defaults < route < method. |
 | `src/errors/api.ts` | `ApiError` and status texts. |
@@ -34,7 +34,9 @@
       every issue at once.
    7. **Procedures**, in attachment order, filling `c.procedures`.
    8. **The handler.** A plain value or `c.response(...)` becomes the success envelope; a
-      `Response` passes through.
+      `Response` passes through. On a `.stream()` route `respondWithEvents` waits for the first
+      event, then sends the rest as they come; a late error becomes the `@error` event with the
+      body `respondToThrown` makes for it.
 3. **Errors** from procedures, the handler or middleware go through `respondToThrown`: 5xx and
    plain `Error`s are logged and answered with a generic 500; a 4xx is checked against the
    `throws` of the route, its procedures and its middlewares, merged once at registration

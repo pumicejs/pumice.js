@@ -36,6 +36,8 @@ API without ceremony.
 - **Typed response envelope** — uniform success/error JSON shape
   (`{ code, message, data }`), with `c.returns(...)`, `c.response(...)`, and
   `c.error(...)` helpers that stay aligned with the declared schemas.
+- **Typed streaming** — `.stream({ progress: ..., done: ... })` and an async
+  generator send server-sent events, with typed events and errors.
 - **Client manifest** — introspect every route, method, and schema at runtime
   for codegen tooling.
 - **Models** — declare `User` once; the manifests describe it once and every
@@ -774,6 +776,29 @@ const StartTimePlugin: ServerPlugin<{ startedAt: number }> = {
 
 ---
 
+## Streaming
+
+Declare events instead of a response, and yield them:
+
+```ts
+server
+  .route()
+  .get()
+  .stream({ progress: z.object({ percent: z.number() }), done: z.void() })
+  .handle(async function* (c) {
+    for await (const percent of runExport(c.signal)) {
+      yield { event: "progress", data: { percent } };
+    }
+    yield { event: "done" };
+  });
+```
+
+They go out as server-sent events. An error before the first one is an ordinary
+error response, a later one is the stream's last event, and `c.signal` aborts
+when the client leaves. See [Streaming](./docs/concepts/streaming.md).
+
+---
+
 ## File Uploads
 
 Declare single or multiple uploads with typed, validated access:
@@ -887,11 +912,11 @@ return createApiJsonErrorResponse(403, { code: "FORBIDDEN", message: "..." });
 
 - **Server**: `ServerConstructOptions`, `ServerConfig`, `ServerListenOptions`, `TrustProxy`, `ModelDefinition`
 - **Plugins**: `ServerPlugin`, `ServerPluginContext`, `AuthState`, `Authenticator`
-- **Route builder**: `RouteBuilderMethodStage`, `RouteBuilderMethodSelectionStage`, `RouteDefinition`, `RouteMethod`, `RouteConfig`, `RouteSchema`, `RouteResponseSchema`, `RouteThrowsSchema`, `RouteAuthenticationConfig`
+- **Route builder**: `RouteBuilderMethodStage`, `RouteBuilderMethodSelectionStage`, `RouteDefinition`, `RouteMethod`, `RouteConfig`, `RouteSchema`, `RouteResponseSchema`, `RouteStreamSchema`, `RouteStreamEvent`, `RouteThrowsSchema`, `RouteAuthenticationConfig`
 - **Procedures**: `ProcedureBuilderStage`, `RouteProcedureDefinition`, `RouteProcedureFactory`, `RouteProcedureHandler`, `RouteProcedureHandlerContext`, `AppliedRouteProcedure`, `RouteProcedureApplyOptions`, `ProcedureParamsSchema`, `ProcedureContributions`, `InferProcedureParamsValue`, `InferAppliedProcedureContributions`, `InferMergedParamsValue`
 - **Middleware**: `MiddlewareBuilderStage`, `MiddlewareHandler`, `MiddlewareHandlerContext`, `MiddlewareNext`, `MiddlewareDefinition`
 - **Files**: `FileConfig`, `FilesConfig`, `UploadedFile`, `AllowedFileType`
-- **Client manifest**: `ClientManifest`, `ClientManifestFramework`, `ClientManifestMeta`, `ClientManifestMethod`, `ClientManifestRoute`, `ClientManifestRoutesByPath`, `ClientManifestSchema`, `ClientManifestJsonSchema`, `ClientManifestResponse`, `ClientManifestThrowEntry`, `ClientManifestFile`, `ClientManifestFiles`, `RouteManifestSource`, `ClientGenerationPluginOptions`, `ClientGenerationRouteConfigExtension`, `ClientManifestGenerationAccess`
+- **Client manifest**: `ClientManifest`, `ClientManifestFramework`, `ClientManifestMeta`, `ClientManifestMethod`, `ClientManifestRoute`, `ClientManifestRoutesByPath`, `ClientManifestSchema`, `ClientManifestJsonSchema`, `ClientManifestResponse`, `ClientManifestStream`, `ClientManifestThrowEntry`, `ClientManifestFile`, `ClientManifestFiles`, `RouteManifestSource`, `ClientGenerationPluginOptions`, `ClientGenerationRouteConfigExtension`, `ClientManifestGenerationAccess`
 - **JSON envelope**: `ApiJsonSuccessBody`, `ApiJsonErrorBody`
 - **Plugin options**: `LoggerPluginOptions`, `RatelimitPluginOptions`, `RequestIdPluginOptions`, `IdempotencyPluginOptions`, `DocsPluginOptions`
 - **Docs**: `DocsTagDefinition`, `DocsGroupDefinition`, `DocsGroupMatch`, `DocsRouteMetadata`, `DocsRouteExample`, `DocsRouteConfigExtension`, `DocsUnknownReferenceStrategy`, `DocsManifestTag`, `DocsManifestRoute`, `DocsManifestGroup`, `DocsManifest`, `DocsManifestAccess`

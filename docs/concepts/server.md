@@ -117,13 +117,16 @@ process.once("SIGTERM", async () => {
 });
 ```
 
-`close()` stops the listener without cutting anyone off. New connections
+`close()` stops the listener and lets requests finish. New connections
 are refused at once and idle keep-alive connections are closed. Requests
 under way finish and get their answers, each marked `Connection: close` so
 the client doesn't send another down that connection, and the promise
 resolves when the last connection has ended. It waits as long as those
 requests take, so race it against your own deadline if the process has one
-(a container's stop timeout). It resolves at once when the server isn't
+(a container's stop timeout). Only the event streams of
+[`.stream(...)`](./streaming.md#when-it-ends) routes are cut off, since they
+could go on for ever: their `c.signal` aborts and they end without an `@end`.
+It resolves at once when the server isn't
 listening, every call while it closes gets the same promise, and `listen()`
 may bind again afterwards.
 

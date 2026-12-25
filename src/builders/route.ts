@@ -13,6 +13,7 @@ import type {
   RouteResponseSchemaInput,
   RouteParamsSchema,
   RouteSchema,
+  RouteStreamSchema,
   Simplify,
   RouteThrowsSchemaMap,
   RouteThrowsSchemaInput,
@@ -87,6 +88,10 @@ type GetRouteSchemaDefinition = {
    * - Code map: `422: { INVALID_NAME: { data: ..., message: "..." } }`
    */
   throws?: RouteSchema["throws"];
+  /**
+   * The events the route streams, in place of `response`.
+   */
+  stream?: RouteSchema["stream"];
 };
 
 type RouteSchemaDefinitionForMethod<TMethod extends RouteMethod> =
@@ -224,6 +229,7 @@ export interface RouteBuilderMethodStage<
    * - `file`, `files` — multipart upload contracts; values surface on `c.file` / `c.files` (non-GET only)
    * - `response` — success response schema (single Zod schema or `{ 2xx: schema }` map; constrains `c.json`, `c.response`, and the implicit handler return value)
    * - `throws` — typed error contracts per 4xx status; constrains `c.error` and validates thrown `ApiError`s
+   * - `stream` — the events a streaming route sends, in place of `response`
    *
    * GET-specific constraint: `body`, `file`, and `files` are typed as `never`.
    *
@@ -368,6 +374,46 @@ export interface RouteBuilderMethodStage<
     TProcedures
   >;
   /**
+   * Makes the route a stream of server-sent events: event name -> schema of
+   * its `data`. Takes the place of `.response(...)`.
+   *
+   * The handler is an async generator that yields `{ event, data }`, or
+   * returns any other async iterable of them. An error thrown before the first
+   * event is an ordinary error response; a later one ends the stream and
+   * reaches the client as its last event. `c.signal` aborts when the client
+   * leaves or the server closes.
+   *
+   * Like a response, the data is typed but not checked at runtime.
+   *
+   * @example
+   * ```ts
+   * .get()
+   *   .stream({
+   *     progress: z.object({ percent: z.number() }),
+   *     done: z.object({ url: z.string() }),
+   *   })
+   *   .handle(async function* (c) {
+   *     for await (const percent of runExport(c.params.id, c.signal)) {
+   *       yield { event: "progress", data: { percent } };
+   *     }
+   *     yield { event: "done", data: { url: "/files/export.zip" } };
+   *   });
+   * ```
+   */
+  stream<TStreamSchema extends RouteStreamSchema>(
+    events: TStreamSchema,
+  ): RouteBuilderMethodStage<
+    MergeRouteSchemaPatch<TSchema, { stream: TStreamSchema }>,
+    TMethod,
+    TParamsSchema,
+    TContextExtensions,
+    TFeatures,
+    TContextRefinementRules,
+    TRouteConfig,
+    TEffectiveConfig,
+    TProcedures
+  >;
+  /**
    * Declares a single-file upload contract.
    *
    * The request body is parsed as `multipart/form-data`. The file at
@@ -476,12 +522,14 @@ export interface RouteBuilderMethodStage<
    * - `c.response({ status, data, code?, message?, issues? })` — explicit typed response.
    * - `c.error({ status, code?, data?, message?, issues? })` — typed `ApiError` factory; throw the result.
    * - `c.returns(payload)` — type-only assertion that the implicit return matches the declared schema.
+   * - `c.signal` — only on a `.stream(...)` route; aborts when the stream is over.
    * - Plus any plugin-contributed fields (e.g. `c.auth`, `c.ratelimiting`).
    *
    * Handler return value:
    * - An object satisfying the response schema (auto-wrapped in 2xx envelope).
    * - The result of `c.response(...)` for an explicit status / metadata.
    * - A raw `Response` to bypass the framework envelope entirely.
+   * - On a `.stream(...)` route, an async iterable of its events instead of these.
    *
    * @example
    * ```ts
@@ -1311,6 +1359,55 @@ export class RouteBuilder<
     this.applySchemaPatch({ response: schema as TResponseSchema });
     return this as unknown as RouteBuilderMethodStage<
       MergeRouteSchemaPatch<TCurrentSchema, { response: TResponseSchema }>,
+      TMethod,
+      TMethodParamsSchema,
+      TContextExtensions,
+      TFeatures,
+      TContextRefinementRules,
+      TDefaultConfig,
+      TEffectiveConfig
+    >;
+  }
+
+  public stream<
+    TCurrentSchema extends RouteSchema,
+    TMethod extends RouteMethod,
+    TMethodParamsSchema extends RouteParamsSchema | undefined,
+    TStreamSchema extends RouteStreamSchema,
+    TEffectiveConfig extends object,
+  >(
+    this: RouteBuilder<
+      TParamsSchema,
+      TContextExtensions,
+      TFeatures,
+      TContextRefinementRules,
+      TDefaultConfig
+    > &
+      RouteBuilderMethodStage<
+        TCurrentSchema,
+        TMethod,
+        TMethodParamsSchema,
+        TContextExtensions,
+        TFeatures,
+        TContextRefinementRules,
+        TDefaultConfig,
+        TEffectiveConfig
+      >,
+    events: TStreamSchema,
+  ): RouteBuilderMethodStage<
+    MergeRouteSchemaPatch<TCurrentSchema, { stream: TStreamSchema }>,
+    TMethod,
+    TMethodParamsSchema,
+    TContextExtensions,
+    TFeatures,
+    TContextRefinementRules,
+    TDefaultConfig,
+    TEffectiveConfig
+  > {
+    this.assertPendingMethod("stream");
+    this.applySchemaPatch({ stream: events });
+    return this as unknown as RouteBuilderMethodStage<
+      MergeRouteSchemaPatch<TCurrentSchema, { stream: TStreamSchema }>,
       TMethod,
       TMethodParamsSchema,
       TContextExtensions,

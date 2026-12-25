@@ -1,6 +1,8 @@
 # Testing
 
-`npm test` runs Vitest over `test/*.test.ts`. Everything runs in-process: no port, no network.
+`npm test` runs Vitest over `test/*.test.ts`. Everything runs in-process, without a
+port, except what is about connections: `lifecycle.test.ts` and part of `streams.test.ts` listen on a
+free local one.
 
 ## How a test is built
 
@@ -32,6 +34,7 @@
 | `plugins` | authentication, CORS, logger, unique registration |
 | `request-id` | the ID on the context, responses, log lines and through CORS |
 | `idempotency` | repeats, conflicts, users, errors, uploads, binary bodies, a failing store |
+| `streams`, `streams-idempotent` | events, errors before and after the first, pings, `HEAD`, the client leaving, `close()`; declarations that stop the server from loading |
 | `contract` | the manifests (and the committed fixtures, see [contract.md](contract.md)) |
 | `models` | models declared through the builder, refs in bodies and throws, `models` pruned per manifest |
 | `../routes/app` | discovery in a project whose path contains `routes` |

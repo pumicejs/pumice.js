@@ -229,6 +229,62 @@
       "label": "orgs",
       "routes": [
         {
+          "path": "/orgs/:orgId/activity",
+          "method": "get",
+          "summary": "Follow an organization's boards",
+          "tags": [],
+          "schema": {
+            "stream": {
+              "events": {
+                "boardAdded": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "$ref": "#/models/Board"
+                },
+                "boardRemoved": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "additionalProperties": false
+                },
+                "idle": {
+                  "type": "void"
+                }
+              }
+            },
+            "throws": {
+              "404": {
+                "kind": "codeMap",
+                "codes": {
+                  "NO_ORG": {
+                    "kind": "descriptor",
+                    "message": "No such organization."
+                  }
+                }
+              }
+            }
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "orgId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "orgId"
+            ]
+          },
+          "routeFile": "routes/orgs/[orgId]/activity/route.ts"
+        },
+        {
           "path": "/orgs/:orgId/boards",
           "method": "get",
           "summary": "List boards",

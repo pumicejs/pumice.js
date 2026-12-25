@@ -240,5 +240,6 @@ plus the DocsPlugin metadata.
 | Run logic for every route in a directory | [Middleware](./concepts/middleware.md) |
 | Add authentication / per-user limits / cross-cutting features | [Plugins](./concepts/plugins.md) |
 | Customize the JSON envelope | [Response Envelope](./concepts/response-envelope.md) |
+| Send progress or live updates | [Streaming](./concepts/streaming.md) |
 | Accept file uploads | [File Uploads](./concepts/file-uploads.md) |
 | Throw typed errors | [Error Handling](./concepts/error-handling.md) |

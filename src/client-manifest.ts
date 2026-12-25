@@ -12,6 +12,7 @@ import type {
   RouteThrowsCodeSchemaMap,
   RouteThrowsSchema,
   RouteResponseSchema,
+  RouteStreamSchema,
 } from "./types/schema.js";
 import {
   isThrowDescriptor,
@@ -99,6 +100,20 @@ function serializeResponse(
   return { shape: "statusMap", statuses };
 }
 
+function serializeStreamEvents(
+  events: RouteStreamSchema,
+  models: ManifestModels,
+): Record<string, ClientManifestJsonSchema> {
+  return Object.fromEntries(
+    Object.entries(events).map(([name, schema]) => [
+      name,
+      isZodVoidSchema(schema)
+        ? { type: "void" }
+        : zodToSerializableJsonSchema(schema, models, "output"),
+    ]),
+  );
+}
+
 function serializeRouteSchema(
   schema: RouteSchema | undefined,
   models: ManifestModels,
@@ -124,6 +139,9 @@ function serializeRouteSchema(
   }
   if (schema.response !== undefined) {
     result.response = serializeResponse(schema.response, models);
+  }
+  if (schema.stream !== undefined) {
+    result.stream = { events: serializeStreamEvents(schema.stream, models) };
   }
   if (schema.throws !== undefined) {
     result.throws = serializeThrows(schema.throws, models);
@@ -231,6 +249,15 @@ export type ClientManifestThrowEntry =
     }
   | { kind: "codeMap"; codes: Record<string, ClientManifestThrowEntry> };
 
+/**
+ * A streaming route's events: each name with the schema of its data. They are
+ * sent as `text/event-stream`, followed by `@end`, or by `@error` with the
+ * error envelope and its `status`.
+ */
+export type ClientManifestStream = {
+  events: Record<string, ClientManifestJsonSchema>;
+};
+
 /** A `.file()` upload, with its defaults filled in. */
 export type ClientManifestFile = {
   fieldName: string;
@@ -252,15 +279,17 @@ export type ClientManifestFiles = {
 };
 
 /**
- * One method's contract: the request parts, the success response, the
- * declared throws (keyed by status) and the uploads. Parts the route didn't
- * declare are absent.
+ * One method's contract: the request parts, the success response or the
+ * stream's events, the declared throws (keyed by status) and the uploads.
+ * Parts the route didn't declare are absent.
  */
 export type ClientManifestSchema = {
   body?: ClientManifestJsonSchema;
   query?: ClientManifestJsonSchema;
   headers?: ClientManifestJsonSchema;
   response?: ClientManifestResponse;
+  /** In place of `response` on a route that streams events. */
+  stream?: ClientManifestStream;
   throws?: Record<string, ClientManifestThrowEntry>;
   file?: ClientManifestFile;
   files?: ClientManifestFiles;

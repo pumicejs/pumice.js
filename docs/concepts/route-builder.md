@@ -30,11 +30,12 @@ server
   .query(zodSchema)
   .headers(zodSchema)
   .response(zodSchema | { 200: ..., 201: ... })
+  .stream({ progress: zodSchema, ... })        // instead of .response()
   .throws({ 404: z.void(), 409: { ... } })
   .file(fileConfig)       // single multipart upload (non-GET)
   .files(filesConfig)     // multiple multipart uploads (non-GET)
   // Or in one shot:
-  .schema({ body, query, headers, response, throws, file, files })
+  .schema({ body, query, headers, response, stream, throws, file, files })
   // ── Finalize ──
   .handle(async (c) => ...)
   // ── Chain another method on the same path ──
@@ -153,6 +154,12 @@ Two forms:
 
 A `void` response (`.response(z.void())`) declares an empty body.
 
+### `.stream(events)`
+
+Makes the route a stream of server-sent events, in place of `.response(...)`:
+event name → schema of its data. The handler is an async generator that yields
+`{ event, data }`. See [Streaming](./streaming.md).
+
 ### `.throws(schemaMap)`
 
 Declares typed error variants per status:
@@ -211,6 +218,8 @@ Inside `handle`, `c` is built from:
   `c.files` (typed `unknown` if you didn't declare the schema)
 - **Always**: `c.json` / `c.response` / `c.error` / `c.returns` (response
   helpers)
+- **On a `.stream(...)` route**: `c.signal`, which aborts when the client
+  leaves or the server closes
 - **Procedures**: `c.procedures.<name>` for every procedure that applies
   to the current method
 - **Plugin context fields**: e.g. `c.auth` (AuthenticationPlugin),
@@ -247,7 +256,8 @@ return new Response("raw", { status: 202 });
 
 Mixing patterns is fine. The first form is for "I have the data, just send
 it"; the second is when you need to vary the success status; the third is
-the escape hatch for non-JSON or non-enveloped responses.
+the escape hatch for non-JSON or non-enveloped responses. A route that sends
+events over time declares them with [`.stream(...)`](./streaming.md) instead.
 
 ### Two ways to fail
 
@@ -313,7 +323,7 @@ server.route()
        ├─ [.describe(...)]
        ├─ [.config(...)]
        ├─ [.body(...)] | [.query(...)] | [.headers(...)]
-       │ | [.response(...)] | [.throws(...)]
+       │ | [.response(...)] or [.stream(...)] | [.throws(...)]
        │ | [.file(...)] | [.files(...)]
        │ | [.schema({...})]
        └─ .handle(async (c) => ...)
@@ -381,4 +391,5 @@ server
 - [Procedures](./procedures.md) — define the factories you pass to `.procedure(...)`.
 - [Error Handling](./error-handling.md) — the full grammar of `.throws(...)`.
 - [Response Envelope](./response-envelope.md) — JSON envelope and helpers.
+- [Streaming](./streaming.md) — events instead of one response.
 - [Plugins](./plugins.md) — how plugins extend `RouteConfig` and the `c` context.

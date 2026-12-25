@@ -91,7 +91,8 @@ Useful when you only care about completed requests + their status.
 [RESPONSE] <METHOD> <PATH> status=<CODE> duration_ms=<MS> content_length=<BYTES_OR_UNKNOWN>
 ```
 
-- `duration_ms` is wall-clock time from the start of the middleware.
+- `duration_ms` is wall-clock time from the start of the middleware. For a
+  [stream](../concepts/streaming.md) it ends when the response starts.
 - `content_length` reads `Content-Length` from the response headers, or
   `"unknown"` when not set (streaming, redirects, etc.).
 

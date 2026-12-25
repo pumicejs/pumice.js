@@ -112,8 +112,10 @@ passed, and runs after that.
 
 ### What it doesn't cover
 
-- **Event streams.** A `text/event-stream` response is passed on and not
-  remembered. Leave `idempotency` off for any other response that streams
+- **Event streams.** A [`.stream(...)`](../concepts/streaming.md) route that sets
+  `idempotency` stops the server from loading. With the key on by default for the
+  whole server, and for a `text/event-stream` response you build yourself, the
+  stream is passed on and not remembered: a repeat runs again. Leave `idempotency` off for any other response that streams
   without an end: the plugin reads a response whole before sending it.
 - **Handlers that read `c.req.raw.body` themselves.** The plugin has read the
   body by then to compare it. Use `c.req.arrayBuffer()` and its siblings.

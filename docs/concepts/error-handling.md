@@ -236,6 +236,14 @@ the contract, and the manifests don't list it.
 
 ---
 
+## Throwing in a stream
+
+On a [`.stream(...)`](./streaming.md#when-something-fails) route the same rules
+hold. An error before the first event is an ordinary error response; a later one
+is sent as the stream's last event, `@error`, with its `status` in the data.
+
+---
+
 ## Framework-generated errors
 
 These status codes can arrive at the client without any explicit `throws`

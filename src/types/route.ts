@@ -3,6 +3,8 @@ import type {
   InferRouteResponsePayload,
   RouteParamsSchema,
   RouteSchema,
+  RouteStreamEvent,
+  RouteStreamSchema,
   Simplify,
   TypedRouteContextWithParamsValue,
 } from "./schema.js";
@@ -23,11 +25,14 @@ type RouteImplicitReturnPayload<TSchema extends RouteSchema> = [
   ? unknown
   : InferRouteResponsePayload<TSchema["response"]>;
 
-type RouteHandlerReturn<TSchema extends RouteSchema> = Simplify<
-  | RouteImplicitReturnPayload<TSchema>
-  | ExplicitRouteResponse<TSchema["response"]>
-  | Response
->;
+type RouteHandlerReturn<TSchema extends RouteSchema> =
+  TSchema["stream"] extends RouteStreamSchema
+    ? AsyncIterable<RouteStreamEvent<TSchema["stream"]>>
+    : Simplify<
+        | RouteImplicitReturnPayload<TSchema>
+        | ExplicitRouteResponse<TSchema["response"]>
+        | Response
+      >;
 
 export type RouteHandler<
   TSchema extends RouteSchema = {},
