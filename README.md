@@ -1,4 +1,6 @@
-# PumiceJS (`pumice.js`)
+<img src="./.github/banner.svg" alt="pumice" width="100%">
+
+# pumice.js
 
 A file-system based, end-to-end typed server framework for Node.js — built on
 [Hono](https://hono.dev/) and [Zod](https://zod.dev/).
