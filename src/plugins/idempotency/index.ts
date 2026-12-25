@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Context } from "hono";
 import type { ServerPlugin } from "../../types/plugin.js";
+import type { RouteSchema } from "../../types/schema.js";
 import type { RouteDefinition } from "../../types/route.js";
 import { createApiJsonErrorResponse } from "../../http/json-envelope.js";
 import { requestIdLogSuffix } from "../../http/request-id.js";
@@ -286,8 +287,21 @@ export function IdempotencyPlugin(
       };
       const originalAddFromCurrentFile = routes.addFromCurrentFile.bind(routes);
 
-      routes.addFromCurrentFile = (definition) =>
-        originalAddFromCurrentFile({
+      routes.addFromCurrentFile = (definition) => {
+        const { stream } = (definition.schema ?? {}) as RouteSchema;
+        const settings = resolveSettings(
+          definition.config as IdempotencyRouteConfigExtension | undefined,
+        );
+        // A key has no effect on reads, and a route's config covers all its methods.
+        const takesWrites =
+          definition.method === "any" ||
+          WRITE_METHODS.has(definition.method.toUpperCase());
+        if (stream && settings && takesWrites) {
+          throw new Error(
+            "A route with .stream() can't have `idempotency`: a stream isn't stored, so a repeat would run it again.",
+          );
+        }
+        return originalAddFromCurrentFile({
           ...definition,
           aroundHooks: [
             ...(definition.aroundHooks ?? []),
@@ -303,6 +317,7 @@ export function IdempotencyPlugin(
             },
           ],
         });
+      };
     },
   };
 }

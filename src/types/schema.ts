@@ -87,6 +87,14 @@ export type RouteThrowsSchemaMap = Record<
 >;
 export type RouteThrowsSchema = RouteThrowsSchemaMap;
 
+/**
+ * The events of a streaming route: event name -> schema of its `data`.
+ *
+ * Example:
+ * `{ progress: z.object({ percent: z.number() }), done: z.void() }`
+ */
+export type RouteStreamSchema = Record<string, z.ZodTypeAny>;
+
 type HasNon2xxKeys<TSchemaMap extends RouteResponseSchemaMap> =
   Exclude<keyof TSchemaMap & number, SuccessStatusCode> extends never
     ? false
@@ -167,6 +175,12 @@ export type RouteSchema = {
    * - Descriptor/code-map `message` is used as fallback only when no message is passed to `context.error(...)`
    */
   throws?: RouteThrowsSchema;
+  /**
+   * The events the route streams, declared by `.stream(...)`.
+   *
+   * Takes the place of `response`: a route has one or the other.
+   */
+  stream?: RouteStreamSchema;
   /**
    * Single-file upload contract declared by `.file(...)`.
    *
@@ -265,6 +279,13 @@ type InferThrowOptions<TThrows extends RouteThrowsSchema | undefined> =
         issues?: ApiErrorIssue[];
         headers?: Record<string, string>;
       };
+
+/** What a streaming handler yields: one member per declared event. */
+export type RouteStreamEvent<TStream extends RouteStreamSchema> = {
+  [TEvent in keyof TStream & string]: Simplify<
+    { event: TEvent } & InferDataField<z.infer<TStream[TEvent]>>
+  >;
+}[keyof TStream & string];
 
 type ExpandUnion<TValue> = TValue extends unknown
   ? { [TKey in keyof TValue]: TValue[TKey] }
@@ -367,6 +388,18 @@ type InferFilesContext<TSchema extends RouteSchema> = [
   ? { files: UploadedFile[] }
   : {};
 
+type InferStreamContext<TSchema extends RouteSchema> = [
+  TSchema["stream"],
+] extends [RouteStreamSchema]
+  ? {
+      /**
+       * Aborts when the stream is over: it ended, the client left, or the
+       * server is closing. Hand it to whatever the handler waits for.
+       */
+      signal: AbortSignal;
+    }
+  : {};
+
 export type TypedRouteContext<
   TSchema extends RouteSchema,
   TParamsSchema extends RouteParamsSchema | undefined = undefined,
@@ -432,4 +465,5 @@ export type TypedRouteContextWithParamsValue<
   }> &
   InferFileContext<TSchema> &
   InferFilesContext<TSchema> &
+  InferStreamContext<TSchema> &
   TContextExtensions;

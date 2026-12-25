@@ -110,6 +110,10 @@ When you need a non-JSON or non-enveloped response, return a `Response`
 
 A returned `Response` is sent as is, without the envelope.
 
+A route with [`.stream(...)`](./streaming.md) sends events instead, without the
+envelope. Only an error uses it: as the response before the first event, as the
+data of the `@error` event after it.
+
 ---
 
 ## How to fail from a handler

@@ -20,7 +20,8 @@ them instead of keeping its own copy. In words, per route: its path (`:param` se
 route file, the route-level config, the params schema, and per method its description, effective
 config (merged, JSON-serializable keys only, with the `bodyLimit` that applies for every method
 but GET), and schema: `body`, `query`, `headers` (JSON Schema), `response` (`single` or
-`statusMap`, with `{ type: "void" }` for `z.void()`), `throws` (`descriptor`, `schema` or
+`statusMap`, with `{ type: "void" }` for `z.void()`) or `stream` (`events`: name → schema of its
+data, same rule for `z.void()`), `throws` (`descriptor`, `schema` or
 `codeMap` per status; the errors of the middlewares above the route, of the procedures that run
 for the method, and the route's own)
 and `file` / `files` (their config). Dates are ISO strings.
@@ -31,9 +32,14 @@ Each schema describes the side that sends it, in zod's `io` mode:
   send: a field with a `.default()` isn't in `required`, a transform is the type it accepts
   (`z.string().transform(Number)` is `{ "type": "string" }`), and an object that strips unknown
   keys has no `additionalProperties` (a `.strict()` one has `false`).
-- **`response`, `throws` and model bodies** are output mode, what the server sends: a defaulted
+- **`response`, `stream`, `throws` and model bodies** are output mode, what the server sends: a defaulted
   field is required, a transform's output is `{}` unless it pipes into a schema, and every
   object that doesn't let unknown keys through says `additionalProperties: false`.
+
+A `stream` route answers with `text/event-stream`: each event as `event: <name>` and its JSON in one
+`data:` line, then `@end` (data `null`), or `@error` with the error envelope plus `status`. An error
+before the first event is an ordinary error response. A reader has to treat a stream without
+either as cut off, skip comments (`: ping`), and ignore `@` events it doesn't know.
 
 Both manifests also carry `models`: the bodies of the declared models
 ([`docs/concepts/models.md`](../concepts/models.md)) that their routes reach, directly or through

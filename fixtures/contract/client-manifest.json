@@ -299,6 +299,75 @@
       }
     },
     {
+      "path": "/orgs/:orgId/activity",
+      "routeFile": "routes/orgs/[orgId]/activity/route.ts",
+      "routeLevelConfig": {},
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "orgId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "orgId"
+        ]
+      },
+      "methods": {
+        "get": {
+          "descriptor": "Follow an organization's boards",
+          "effectiveConfig": {
+            "authentication": {
+              "required": true
+            },
+            "ratelimit": {
+              "limit": 100,
+              "timeframe": 60000
+            }
+          },
+          "beforeValidationHooksCount": 2,
+          "schema": {
+            "stream": {
+              "events": {
+                "boardAdded": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "$ref": "#/models/Board"
+                },
+                "boardRemoved": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "additionalProperties": false
+                },
+                "idle": {
+                  "type": "void"
+                }
+              }
+            },
+            "throws": {
+              "404": {
+                "kind": "codeMap",
+                "codes": {
+                  "NO_ORG": {
+                    "kind": "descriptor",
+                    "message": "No such organization."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "path": "/orgs/:orgId/boards",
       "routeFile": "routes/orgs/[orgId]/boards/route.ts",
       "routeLevelConfig": {

@@ -45,6 +45,7 @@ extends them with:
   - [Middleware](./concepts/middleware.md)
   - [Plugins](./concepts/plugins.md)
   - [Response Envelope](./concepts/response-envelope.md)
+  - [Streaming](./concepts/streaming.md)
   - [File Uploads](./concepts/file-uploads.md)
   - [Error Handling](./concepts/error-handling.md)
   - [Models](./concepts/models.md)

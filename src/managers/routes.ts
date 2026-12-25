@@ -29,6 +29,12 @@ import {
 import { isZodObjectSchema } from "../schema/guards.js";
 import { ApiError, getStatusMessage } from "../errors/api.js";
 import { enforceBodyLimit, resolveBodyLimit } from "../http/body-limit.js";
+import {
+  assertStreamSchema,
+  eventStreamHead,
+  OpenStreams,
+  respondWithEvents,
+} from "../http/event-stream.js";
 import { requestIdLogSuffix } from "../http/request-id.js";
 import { callStackFilePaths } from "../utils/call-site.js";
 import { logInfo } from "../utils/log.js";
@@ -363,6 +369,8 @@ export class RouteManager {
   /** Every route and middleware file discovery imports, as absolute paths. */
   private readonly discoveredFilePaths = new Set<string>();
   private defaultRouteConfig: RouteConfig<object> = {};
+  /** The event streams under way; the server ends them when it closes. */
+  public readonly streams = new OpenStreams();
   /** Middlewares registered during file-system discovery, keyed by directory. */
   private readonly middlewaresByDir = new Map<
     string,
@@ -504,6 +512,7 @@ export class RouteManager {
       this.middlewaresByDir,
     );
     const route = `${definition.method.toUpperCase()} ${routePath}`;
+    assertStreamSchema(definition.schema, route);
     const throws = mergeThrows(
       [
         ...ancestorMiddlewares.map((middleware) => middleware.throws),
@@ -715,11 +724,8 @@ export class RouteManager {
         }
       }
 
-      let handlerResult: unknown;
-      try {
-        handlerResult = await definition.handle(context as never);
-      } catch (error) {
-        return respondToThrown(
+      const respondToHandlerError = (error: unknown) =>
+        respondToThrown(
           error,
           "handler",
           context,
@@ -727,6 +733,30 @@ export class RouteManager {
           routeThrows,
           reportUndeclared,
         );
+
+      const events = definition.schema?.stream;
+      if (events) {
+        // Hono answers HEAD with the GET route and drops the body, so nothing
+        // would ever read the stream, or end it.
+        if (context.req.method === "HEAD") {
+          return eventStreamHead();
+        }
+        const controller = this.streams.open(context.req.raw);
+        (context as unknown as { signal: AbortSignal }).signal =
+          controller.signal;
+        return respondWithEvents({
+          handle: () => definition.handle(context as never),
+          events,
+          controller,
+          toErrorResponse: respondToHandlerError,
+        });
+      }
+
+      let handlerResult: unknown;
+      try {
+        handlerResult = await definition.handle(context as never);
+      } catch (error) {
+        return respondToHandlerError(error);
       }
 
       if (handlerResult instanceof Response) {

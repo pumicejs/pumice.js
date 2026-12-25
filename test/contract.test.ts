@@ -66,6 +66,7 @@ describe("ClientGenerationPlugin", () => {
       "/admin/jobs",
       "/categories",
       "/me",
+      "/orgs/:orgId/activity",
       "/orgs/:orgId/boards",
       "/orgs/:orgId/boards/:boardId",
       "/orgs/:orgId/logo",

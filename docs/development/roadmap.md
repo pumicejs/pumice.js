@@ -63,6 +63,12 @@ A PR that builds an entry moves it to "Done"; one that finds something new adds 
   also wrap the inner pipeline (`aroundHooks`), added the way the other hooks are. Additive: route
   config carries `idempotency`, which the client turns into an `idempotencyKey` option, so still
   `/@client` 4 and `/@docs` 2. Tests: `request-id.test.ts`, `idempotency.test.ts`.
+- 2026-12-25, `feat/typed-streams`: `.stream({ event: schema })` sends typed server-sent events
+  from an async generator (`docs/concepts/streaming.md`), with `c.signal`, errors before and after
+  the first event, pings, and `close()` ending open streams. Additive: `schema.stream` in both
+  manifests, so still `/@client` 4 and `/@docs` 2. Next, in client: read the stream as typed
+  events, with a `signal` option; in docs: the events on the route page, in OpenAPI and in the
+  samples. Tests: `streams.test.ts`.
 - 2026-11-16, `feat/server-close`: `server.close()` (Filip: "add a close"; a method on the
   server, so `listen()` stays free to resolve to its address) and REVIEW §1.4 fixed. `listen()` resolves
   once the port is bound, to its `AddressInfo` (`port: 0` works), rejects on a bind error instead
@@ -165,6 +171,12 @@ dependency choice. The in-memory store also has no size cap, like the rate limit
 **Trigger:** the first deployment with several processes.
 
 ## API and internals
+
+- **Resuming a stream**: event IDs and `Last-Event-ID`, so a client that reconnects gets what it
+  missed. Waits because the app has to keep the events somewhere, which is its own design.
+  **Trigger:** the first stream whose events can't be fetched again another way.
+- **A log line when a stream ends** (duration, how it ended): `LoggerPlugin` logs its start only.
+  **Trigger:** the first app that runs streams in production.
 
 - **A typed request context** instead of `context as unknown as { … }` casts (45 of them):
   one object the pipeline builds and handlers receive. Large, touches every builder type.
