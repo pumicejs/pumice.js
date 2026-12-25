@@ -44,6 +44,15 @@ A PR that builds an entry moves it to "Done"; one that finds something new adds 
   a plain `z.object()` never is, so it is written in full there. Still `/@client` 4 and `/@docs`
   2, since neither was released: one breaking release with models. Next, in client: drop the
   `default` workaround for v4 manifests (its REVIEW §6.3).
+- 2026-12-25, `feat/typed-errors`: procedures declare `.throws()` (REVIEW §1.6), added to every
+  route they run on, in the contract and in both manifests (the throws half of §1.11), and
+  `c.error` in a procedure is typed (P§1.1). Codes of one status add up; a contradiction stops
+  the server from loading. An undeclared 4xx keeps its status and code, loses its data and is
+  logged once per route instead of becoming a 500. Additive, so still `/@client` 4 and `/@docs`
+  2; the client turns the declared errors into types (`.safe()`, `.on()`). Still open: a declared
+  error with bad data answers a 500 that isn't logged and carries zod's issues (P§2.5), and the
+  playbook's `api-route-procedures` skill still says that procedures can't declare throws: change
+  it there once this is released, then update it here. Tests: `throws.test.ts`.
 - 2026-11-16, `feat/server-close`: `server.close()` (Filip: "add a close"; a method on the
   server, so `listen()` stays free to resolve to its address) and REVIEW §1.4 fixed. `listen()` resolves
   once the port is bound, to its `AddressInfo` (`port: 0` works), rejects on a bind error instead
@@ -70,13 +79,6 @@ Collect repeated keys into arrays when the schema expects one; derive coercion f
 Needs the same array encoding agreed with the client (`client` REVIEW §6.1). **Trigger:** with
 the client's query serializer fix. Tests: `validation.test.ts`.
 
-### An undeclared 4xx becomes a 500; procedures can't declare throws (REVIEW §1.6) — high
-
-Let procedures and middleware declare `throws` that merge into the route's contract and the
-manifest; in production, log a contract violation but send the 4xx. **Trigger:** before any app
-combines procedures with `.throws(...)` (the playbook's own pattern). Tests:
-`validation.test.ts`, `procedures.test.ts`.
-
 ### Hook errors skip the JSON envelope (REVIEW §1.7) — medium
 
 Wrap the hook loop like the handler (`respondToThrown`, a "hook" stage) and set `app.onError`
@@ -87,10 +89,11 @@ once in `Server`. Small. **Trigger:** next pipeline change. Test: `plugins.test.
 Collect the headers on the context and apply them in one place to whatever response leaves the
 pipeline. **Trigger:** with §1.7 (same place). Test: `ratelimit.test.ts`.
 
-### The manifest leaves out procedure params and throws (REVIEW §1.11) — medium
+### The manifest leaves out procedure params (REVIEW §1.11) — medium
 
-Serialize the merged params schema; with §1.6, the procedures' throws. Contract change.
-**Trigger:** with §1.6. Test: `contract.test.ts`.
+Serialize the merged params schema, as `mergeThrows` does for the errors. Contract change.
+**Trigger:** the first client that needs a param only a procedure declares. Test:
+`contract.test.ts`.
 
 ### Smaller ones (REVIEW §1.12) — low
 
@@ -153,6 +156,11 @@ plugin that needs a hook.
 - **Intentional 5xx** (REVIEW §3): a thrown 503 with `Retry-After` should be possible;
   `c.response({ status: 503 })` sends `"code": "SUCCESS"`. **Trigger:** first app that needs a
   maintenance response.
+- **Middleware that declares `.throws()`**: like a procedure's, for every route in its folder.
+  Its errors reach the client as undeclared ones until then, and a `Response` it returns never
+  passes the contract, so decide first whether middleware gets a `c.error` too. The second step
+  after procedures (Filip, 2026-12-25). **Trigger:** the first app whose client branches on a
+  middleware's error.
 - **A `hint` in the error envelope** (playbook `guidelines/apis/design.md`): additive.
   **Trigger:** with the next envelope change.
 - **The docs plugin** drops routes whose `docs.group` isn't declared, and reports unknown tags

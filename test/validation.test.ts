@@ -189,10 +189,12 @@ describe("thrown errors", () => {
     expect(res.body).toEqual({ code: "NOT_OWNER", message: "Not your item" });
   });
 
-  it("requires a code for a code-mapped status", async () => {
+  it("sends a code-mapped status without its code as itself, and reports it", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const res = await post({ name: "no-code" });
-    expect(res.status).toBe(500);
-    expect(res.body.data.allowedCodes).toEqual(["NOT_OWNER", "LOCKED"]);
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ code: "API_ERROR", message: "Forbidden" });
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   it("turns a thrown Error into a generic 500 and logs it", async () => {
@@ -219,11 +221,9 @@ describe("thrown errors", () => {
     expect(res.body.code).toBe("INTERNAL_ERROR");
   });
 
-  it.fails(
-    "sends an undeclared 4xx as itself instead of a 500 (REVIEW §1.6)",
-    async () => {
-      const res = await post({ name: "undeclared" });
-      expect(res.status).toBe(404);
-    },
-  );
+  it("sends an undeclared 4xx as itself instead of a 500 (REVIEW §1.6)", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const res = await post({ name: "undeclared" });
+    expect(res.status).toBe(404);
+  });
 });

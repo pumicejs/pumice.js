@@ -7,7 +7,11 @@ import { mergeRouteConfig } from "../config/routes.js";
 import { filePathToUrlPath } from "../parser.js";
 import type { RouteDefinition } from "../types/route.js";
 import type { RouteConfig } from "../types/config.js";
-import type { RouteParamsSchema, RouteSchema } from "../types/schema.js";
+import type {
+  RouteParamsSchema,
+  RouteSchema,
+  RouteThrowsSchema,
+} from "../types/schema.js";
 import type {
   AnyAppliedRouteProcedure,
   AnyRouteProcedureDefinition,
@@ -28,7 +32,6 @@ import {
 import { isZodObjectSchema } from "../schema/guards.js";
 import { getStatusMessage } from "../errors/api.js";
 import { enforceBodyLimit, resolveBodyLimit } from "../http/body-limit.js";
-import { resolveDefaultThrowMessage } from "./throw-message.js";
 import { callStackFilePaths } from "../utils/call-site.js";
 import { logInfo } from "../utils/log.js";
 import {
@@ -45,6 +48,7 @@ import {
   type ManifestModels,
 } from "../schema/json-schema.js";
 import { ModelRegistry } from "../schema/models.js";
+import { mergeThrows, resolveDefaultThrowMessage } from "../schema/throws.js";
 import type { ModelDefinition } from "../types/model.js";
 
 type SupportedExtension = ".js" | ".mjs" | ".cjs" | ".ts" | ".mts" | ".cts";
@@ -108,6 +112,16 @@ function procedureAppliesToMethod(
     return true;
   }
   return methods.includes(method as never);
+}
+
+/** The procedures of a route that run for its method, in attachment order. */
+function activeProcedures(definition: {
+  method: string;
+  procedures?: readonly AnyAppliedRouteProcedure[];
+}): AnyAppliedRouteProcedure[] {
+  return (definition.procedures ?? []).filter((applied) =>
+    procedureAppliesToMethod(applied, definition.method),
+  );
 }
 
 function isDynamicSegment(segment: string): boolean {
@@ -227,15 +241,18 @@ const PIPELINE_STAGES = {
  * Turns anything a procedure, handler or middleware threw into the response.
  *
  * A 5xx (including a plain `Error`) is logged with its stack and answered
- * with a generic 500, so internals never reach the client. A 4xx is checked
- * against the route's `throws` contract and sent as the error envelope.
+ * with a generic 500, so internals never reach the client. A 4xx is sent as
+ * the error envelope. One the `throws` contract doesn't list keeps its status,
+ * since a missing post isn't a server error, but loses its data and issues,
+ * which nothing has declared fit to send; `reportUndeclared` hears of it.
  */
 async function respondToThrown(
   error: unknown,
   stage: keyof typeof PIPELINE_STAGES,
   context: Context,
   method: string,
-  schema: RouteSchema | undefined,
+  throws: RouteThrowsSchema | undefined,
+  reportUndeclared: ReportUndeclared,
 ): Promise<Response> {
   const normalizedError = normalizeHandlerThrownError(error);
 
@@ -258,14 +275,43 @@ async function respondToThrown(
   }
 
   const throwValidation = await validateRouteThrownError(
-    schema,
+    throws,
     normalizedError,
   );
   if (!throwValidation.ok) {
     return throwValidation.response;
   }
 
+  if (!throwValidation.declared) {
+    reportUndeclared(normalizedError.status, normalizedError.code);
+    return buildApiErrorResponse({
+      ...normalizedError,
+      data: undefined,
+      issues: undefined,
+    });
+  }
+
   return buildApiErrorResponse(normalizedError);
+}
+
+type ReportUndeclared = (status: number, code: string | undefined) => void;
+
+/**
+ * Warns about each undeclared error of a route once: it's a gap in the
+ * contract, not a failure of the request that happened to meet it.
+ */
+function createUndeclaredReporter(route: string): ReportUndeclared {
+  const reported = new Set<string>();
+  return (status, code) => {
+    const error = code === undefined ? String(status) : `${status} ${code}`;
+    if (reported.has(error)) {
+      return;
+    }
+    reported.add(error);
+    console.warn(
+      `[UndeclaredError] ${route} -> ${error} isn't in a .throws() of the route or its procedures, so it was sent without its data and generated clients don't know it.`,
+    );
+  };
 }
 
 /**
@@ -453,8 +499,21 @@ export class RouteManager {
       this.rootDirPath,
       this.middlewaresByDir,
     );
+    const route = `${definition.method.toUpperCase()} ${routePath}`;
+    const throws = mergeThrows(
+      [
+        ...activeProcedures(definition).map(
+          (applied) => applied.procedure.throws,
+        ),
+        definition.schema?.throws,
+      ],
+      route,
+      this.getManifestModels(),
+    );
     const wrappedHandler = this.createValidatedHandler(
       definition,
+      throws,
+      route,
       ancestorMiddlewares,
     );
 
@@ -465,8 +524,7 @@ export class RouteManager {
     }
 
     if (definition.description) {
-      const routeKey = `${definition.method.toUpperCase()} ${routePath}`;
-      this.routeDescriptions.set(routeKey, definition.description);
+      this.routeDescriptions.set(route, definition.description);
     }
 
     if (!this.cache.has(filePath)) {
@@ -478,11 +536,13 @@ export class RouteManager {
       routeFilePath: filePath,
       urlPath: routePath,
       defaultRouteConfig: this.defaultRouteConfig,
-      definition,
+      definition: throws
+        ? { ...definition, schema: { ...definition.schema, throws } }
+        : definition,
       models: this.getManifestModels(),
     });
 
-    logInfo(`Registered ${definition.method.toUpperCase()} ${routePath}`);
+    logInfo(`Registered ${route}`);
 
     return routePath;
   }
@@ -526,12 +586,16 @@ export class RouteManager {
       TContextExtensions,
       TRouteConfigExtensions
     >,
+    throws: RouteThrowsSchema | undefined,
+    route: string,
     middlewares: readonly AnyMiddlewareDefinition[] = [],
   ) {
     const appliedProcedures = definition.procedures ?? [];
-    const activeProcedures = appliedProcedures.filter((applied) =>
-      procedureAppliesToMethod(applied, definition.method),
-    );
+    const runningProcedures = activeProcedures(definition);
+    const reportUndeclared = createUndeclaredReporter(route);
+    // A route that declares nothing may throw any 4xx, and stays that way when
+    // a procedure it uses declares its own.
+    const routeThrows = definition.schema?.throws ? throws : undefined;
     const mergedParamsSchema = mergeOrderedParamsSchemas([
       // Procedure params come first; route params LAST so route keys win.
       ...appliedProcedures.map((applied) => applied.procedure.paramsSchema),
@@ -616,11 +680,7 @@ export class RouteManager {
       ) => {
         const message =
           error.message ??
-          resolveDefaultThrowMessage(
-            definition.schema,
-            error.status,
-            error.code,
-          );
+          resolveDefaultThrowMessage(throws, error.status, error.code);
 
         return createApiError({
           ...error,
@@ -633,22 +693,19 @@ export class RouteManager {
         context as unknown as { procedures: Record<string, unknown> }
       ).procedures = procedureContributions;
 
-      try {
-        for (const applied of activeProcedures) {
-          await runProcedure(
+      for (const { procedure } of runningProcedures) {
+        try {
+          await runProcedure(context, procedure, procedureContributions);
+        } catch (error) {
+          return respondToThrown(
+            error,
+            "procedure",
             context,
-            applied.procedure,
-            procedureContributions,
+            method,
+            procedure.throws ? throws : routeThrows,
+            reportUndeclared,
           );
         }
-      } catch (error) {
-        return respondToThrown(
-          error,
-          "procedure",
-          context,
-          method,
-          definition.schema,
-        );
       }
 
       let handlerResult: unknown;
@@ -660,7 +717,8 @@ export class RouteManager {
           "handler",
           context,
           method,
-          definition.schema,
+          routeThrows,
+          reportUndeclared,
         );
       }
 
@@ -741,7 +799,8 @@ export class RouteManager {
             "middleware",
             context,
             method,
-            definition.schema,
+            routeThrows,
+            reportUndeclared,
           );
         }
       };

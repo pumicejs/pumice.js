@@ -280,6 +280,8 @@ Procedures are reusable, typed request-time building blocks. They:
 - declare a typed `.config<T>()` supplied at each use site,
 - optionally declare `.params(...)` that **merge with the route's params**
   (route params win on collision),
+- optionally declare `.throws(...)`, the errors they add to every route they
+  run on,
 - run inside the request pipeline after validation and before the route
   handler,
 - contribute typed values to `c.procedures` on every route that attaches
@@ -297,12 +299,16 @@ export const userProcedure = server
   .procedure()
   .config<{ skipOwnershipCheck?: boolean }>()
   .params(z.object({ userId: z.coerce.number().int().positive() }))
+  .throws({
+    404: { message: "User not found." },
+    403: { NOT_YOURS: { message: "This isn't your account." } },
+  })
   .handle(async (c) => {
     const user = await repos.users.findUnique({ where: { id: c.params.userId } });
-    if (!user) throw c.error({ status: 404, message: "User not found." });
+    if (!user) throw c.error({ status: 404 });
 
     if (!c.config.skipOwnershipCheck && user.id !== c.auth.data.user.id) {
-      throw c.error({ status: 403, message: "Forbidden." });
+      throw c.error({ status: 403, code: "NOT_YOURS" });
     }
 
     return { user };     // contributes c.procedures.user

@@ -11,6 +11,8 @@ A procedure:
 - Has a typed `.config<T>()` that callers must satisfy at the use site.
 - Optionally declares `.params(...)` whose keys are **merged with the
   route's params** (route params win on collision).
+- Optionally declares `.throws(...)`, the errors it adds to **every route it
+  runs on**.
 - Runs after request validation and before the route handler, in the order
   attached.
 - Returns an object whose shape becomes `c.procedures.<name>` on every
@@ -35,13 +37,18 @@ export const userProcedure = server
   .config<{ skipOwnershipCheck?: boolean }>()
   // Optional params merged into the route's params; route wins on key collision.
   .params(z.object({ userId: z.coerce.number().int().positive() }))
+  // Optional errors this procedure throws; added to the route's contract.
+  .throws({
+    404: { message: "User not found." },
+    403: { NOT_YOURS: { message: "This isn't your account." } },
+  })
   // Handler — runs once per request, after validation.
   .handle(async (c) => {
     const user = await repos.users.findUnique({ where: { id: c.params.userId } });
-    if (!user) throw c.error({ status: 404, message: "User not found." });
+    if (!user) throw c.error({ status: 404 });
 
     if (!c.config.skipOwnershipCheck && user.id !== c.auth.data.user.id) {
-      throw c.error({ status: 403, message: "Forbidden." });
+      throw c.error({ status: 403, code: "NOT_YOURS" });
     }
 
     return { user };
@@ -76,6 +83,17 @@ Use `.params(...)` when a procedure is genuinely portable across routes
 that share a param naming convention (e.g. `userId` everywhere). When
 parameters differ per route, leave it off and read whatever the route
 declared.
+
+### What `.throws(...)` gives you
+
+The same three forms as a route's `.throws(...)`. `c.error(...)` in the
+handler is typed from it, and every route the procedure runs on gets the
+errors, in its contract and in the client and docs manifests, without
+repeating them. Without `.throws(...)`, `c.error(...)` takes any 4xx, and a
+route with a contract sends those without their data.
+
+[Error Handling](./error-handling.md#throwing-from-procedures) has the rules
+for a status that the route and a procedure both declare.
 
 ### What the handler must return
 
@@ -194,11 +212,12 @@ attached to that route also loses the narrowing for that route's lifecycle
 export const postProcedure = server
   .procedure()
   .params(z.object({ postId: z.coerce.number() }))
+  .throws({ 404: z.void(), 403: { NOT_OWNER: z.void() } })
   .handle(async (c) => {
     const post = await repos.posts.findUnique({ where: { id: c.params.postId } });
     if (!post) throw c.error({ status: 404 });
     if (post.authorId !== c.auth.data.user.id) {
-      throw c.error({ status: 403 });
+      throw c.error({ status: 403, code: "NOT_OWNER" });
     }
     return { post };
   });
@@ -217,6 +236,7 @@ server
 export const featureProcedure = server
   .procedure()
   .config<{ flag: string }>()
+  .throws({ 404: z.void() })
   .handle(async (c) => {
     const enabled = await featureFlags.isEnabled(c.config.flag, c.auth.data.user.id);
     if (!enabled) throw c.error({ status: 404 });
@@ -234,13 +254,14 @@ export const orgProcedure = server
   .procedure()
   .config<{ allowGuest?: boolean }>()
   .params(z.object({ orgId: z.coerce.number() }))
+  .throws({ 403: { NOT_A_MEMBER: z.void() } })
   .handle(async (c) => {
     const membership = await repos.memberships.find({
       orgId: c.params.orgId,
       userId: c.auth.data?.user.id,
     });
     if (!membership && !c.config.allowGuest) {
-      throw c.error({ status: 403 });
+      throw c.error({ status: 403, code: "NOT_A_MEMBER" });
     }
     return {
       org: await repos.orgs.find(c.params.orgId),

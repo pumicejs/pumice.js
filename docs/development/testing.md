@@ -25,6 +25,7 @@
 | `routing` | URL mapping, static-before-dynamic, groups, index files, middleware order and scope, cross-imports |
 | `validation` | body/query/params/headers, coercion, envelopes, `throws`, 500 handling |
 | `procedures` | params merge, use-site config, `applyOnMethods`, procedure errors |
+| `throws`, `throws-conflict` | `.throws()` on a procedure, undeclared errors, contradicting declarations |
 | `files` | single and multiple uploads, sizes, counts, types |
 | `limits` | the body limit |
 | `ratelimit`, `ratelimit-proxy` | every algorithm, scope, helper, header, `trustProxy`, `onLimitReached` |

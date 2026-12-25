@@ -63,11 +63,11 @@ describe("procedures", () => {
     log.mockRestore();
   });
 
-  it.fails(
-    "keeps a procedure's 404 on a route that declares other throws (REVIEW §1.6)",
-    async () => {
-      const res = await call(server, "/strict/99", as("ann", "PATCH"));
-      expect(res.status).toBe(404);
-    },
-  );
+  it("keeps a procedure's 404 on a route that declares other throws (REVIEW §1.6)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const res = await call(server, "/strict/99", as("ann", "PATCH"));
+    expect(res.status).toBe(404);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
 });

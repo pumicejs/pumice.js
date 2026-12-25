@@ -21,7 +21,8 @@ route file, the route-level config, the params schema, and per method its descri
 config (merged, JSON-serializable keys only, with the `bodyLimit` that applies for every method
 but GET), and schema: `body`, `query`, `headers` (JSON Schema), `response` (`single` or
 `statusMap`, with `{ type: "void" }` for `z.void()`), `throws` (`descriptor`, `schema` or
-`codeMap` per status) and `file` / `files` (their config). Dates are ISO strings.
+`codeMap` per status; the errors of the procedures that run for the method and the route's own)
+and `file` / `files` (their config). Dates are ISO strings.
 
 Each schema describes the side that sends it, in zod's `io` mode:
 

@@ -31,7 +31,10 @@ export function isZodDateSchema(schema: z.core.$ZodType): boolean {
   return schema._zod.def.type === "date";
 }
 
-/** A `throws` entry written as `{ message?, data?, issues? }`. */
+/**
+ * A `throws` entry written as `{ message?, data?, issues? }`. All three are
+ * optional, so `{}` is one too, not a code map without codes.
+ */
 export function isThrowDescriptor(
   value: unknown,
 ): value is RouteThrowDescriptor {
@@ -39,7 +42,10 @@ export function isThrowDescriptor(
     typeof value === "object" &&
     value !== null &&
     !isZodSchema(value) &&
-    ("data" in value || "issues" in value || "message" in value)
+    ("data" in value ||
+      "issues" in value ||
+      "message" in value ||
+      Object.keys(value).length === 0)
   );
 }
 

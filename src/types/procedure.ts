@@ -1,7 +1,11 @@
 import type { Context } from "hono";
 import type { z } from "zod";
 import type { RouteMethod } from "./route.js";
-import type { Simplify } from "./schema.js";
+import type {
+  RouteThrowsSchema,
+  Simplify,
+  TypedRouteErrorFactory,
+} from "./schema.js";
 import type {
   ApplyContextRefinementRules,
   ContextRefinementRule,
@@ -46,6 +50,9 @@ export type InferProcedureParamsValue<
  * any context refinements contributed by plugins that match the server's
  * default route config (e.g. auth-plugin refining `c.auth.data` to
  * non-undefined when `authentication.required === true` is the default).
+ *
+ * `c.error` takes the statuses, codes and data declared via `.throws(...)`, or
+ * any 4xx when the procedure declares none.
  */
 export type RouteProcedureHandlerContext<
   TConfig extends object,
@@ -53,10 +60,12 @@ export type RouteProcedureHandlerContext<
   TBaseContext extends object,
   TContextRefinementRules extends ContextRefinementRule = never,
   TDefaultRouteConfig extends object = {},
+  TThrowsSchema extends RouteThrowsSchema | undefined = undefined,
 > = Simplify<
   Omit<Context, "json" | "body" | "error"> & {
     params: InferProcedureParamsValue<TParamsSchema>;
     config: TConfig;
+    error: TypedRouteErrorFactory<TThrowsSchema>;
   } & TBaseContext &
     ApplyContextRefinementRules<TContextRefinementRules, TDefaultRouteConfig>
 >;
@@ -68,13 +77,15 @@ export type RouteProcedureHandler<
   TBaseContext extends object = {},
   TContextRefinementRules extends ContextRefinementRule = never,
   TDefaultRouteConfig extends object = {},
+  TThrowsSchema extends RouteThrowsSchema | undefined = undefined,
 > = (
   context: RouteProcedureHandlerContext<
     TConfig,
     TParamsSchema,
     TBaseContext,
     TContextRefinementRules,
-    TDefaultRouteConfig
+    TDefaultRouteConfig,
+    TThrowsSchema
   >,
 ) => TContributions | Promise<TContributions>;
 
@@ -93,16 +104,20 @@ export type RouteProcedureDefinition<
   TBaseContext extends object = {},
   TContextRefinementRules extends ContextRefinementRule = never,
   TDefaultRouteConfig extends object = {},
+  TThrowsSchema extends RouteThrowsSchema | undefined = undefined,
 > = {
   config: TConfig;
   paramsSchema?: TParamsSchema;
+  /** What the handler may throw; added to every route it runs on. */
+  throws?: TThrowsSchema;
   handler: RouteProcedureHandler<
     TConfig,
     TParamsSchema,
     TContributions | void,
     TBaseContext,
     TContextRefinementRules,
-    TDefaultRouteConfig
+    TDefaultRouteConfig,
+    TThrowsSchema
   >;
   /** Phantom carrier for contribution type — never populated at runtime. */
   readonly _contributions?: TContributions;
@@ -119,6 +134,7 @@ export type RouteProcedureFactory<
   TBaseContext extends object = {},
   TContextRefinementRules extends ContextRefinementRule = never,
   TDefaultRouteConfig extends object = {},
+  TThrowsSchema extends RouteThrowsSchema | undefined = undefined,
 > = (
   ...args: ProcedureFactoryArgs<TConfig>
 ) => RouteProcedureDefinition<
@@ -127,7 +143,8 @@ export type RouteProcedureFactory<
   TContributions,
   TBaseContext,
   TContextRefinementRules,
-  TDefaultRouteConfig
+  TDefaultRouteConfig,
+  TThrowsSchema
 >;
 
 /**
@@ -137,6 +154,7 @@ export type RouteProcedureFactory<
 // only `any` lets every concrete procedure be assigned to this alias.
 /* eslint-disable @typescript-eslint/no-explicit-any -- widest alias, see above */
 export type AnyRouteProcedureDefinition = RouteProcedureDefinition<
+  any,
   any,
   any,
   any,
