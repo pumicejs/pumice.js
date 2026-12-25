@@ -1,7 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import { z, toJSONSchema } from "zod";
 import type { ClientManifestJsonSchema } from "../client-manifest.js";
-import { isZodDateSchema, isZodVoidSchema } from "./guards.js";
+import {
+  isZodDateSchema,
+  isZodObjectSchema,
+  isZodVoidSchema,
+} from "./guards.js";
 import type { ModelExtension, ModelRegistry } from "./models.js";
 
 /** Where a ref to a declared model points, in both manifests. */
@@ -277,6 +281,26 @@ function sameInputBodies(
   );
 }
 
+/**
+ * An object model's JSON without the `$ref` zod gives a clone of a schema that
+ * has one, and with the keys zod left out because that schema has them too.
+ *
+ * `.describe()`, `.meta()` and `.refine()` clone, and the object a model was
+ * cloned from has a ref when it is in `$defs` (it is recursive, or has an id)
+ * and when it is written as a use of the model. That last ref is the model
+ * pointing at itself, so it is dropped.
+ */
+function writeInFull(
+  json: Record<string, unknown>,
+  defs: Record<string, unknown>,
+): Record<string, unknown> {
+  const { $ref, ...own } = json;
+  const parent = Object.entries(defs).find(
+    ([key]) => $ref === `${DEFS_REF_PREFIX}${encodePointerSegment(key)}`,
+  )?.[1];
+  return isJsonObject(parent) ? { ...writeInFull(parent, defs), ...own } : own;
+}
+
 /** {@link serializeModels}, in `io` mode. */
 function serializeBodies(
   models: ModelRegistry,
@@ -286,10 +310,10 @@ function serializeBodies(
   for (const { name, schema, description } of models.definitions) {
     const { $defs } = convert(schema, models, io);
     const defs = isJsonObject($defs) ? $defs : {};
-    const body = defs[name];
-    const { description: ownDescription, ...rest } = isJsonObject(body)
-      ? body
-      : {};
+    const body = isJsonObject(defs[name]) ? defs[name] : {};
+    const { description: ownDescription, ...rest } = isZodObjectSchema(schema)
+      ? writeInFull(body, defs)
+      : body;
     const lifted = liftModelDefs(rest, defs, models);
     const text = description ?? ownDescription;
     bodies[name] =

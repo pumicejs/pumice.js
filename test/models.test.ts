@@ -335,6 +335,48 @@ describe("model bodies", () => {
     });
   });
 
+  const Person = z.object({ id: z.string() });
+  const personJson = {
+    type: "object",
+    properties: { id: { type: "string" } },
+    required: ["id"],
+    additionalProperties: false,
+  };
+
+  it.each<[string, z.ZodTypeAny, Record<string, unknown>]>([
+    ["z.object()", Person, {}],
+    [".brand()", Person.brand(), {}],
+    [".describe()", Person.describe("A person."), { description: "A person." }],
+    [".meta()", Person.meta({ title: "Person" }), { title: "Person" }],
+    [".refine()", Person.refine(() => true), {}],
+    [
+      ".strict().describe()",
+      Person.strict().describe("A person."),
+      { description: "A person." },
+    ],
+    [
+      ".describe().refine()",
+      Person.describe("A person.").refine(() => true),
+      { description: "A person." },
+    ],
+    [
+      ".describe().meta({ id }).refine()",
+      Person.describe("A person.")
+        .meta({ id: "person" })
+        .refine(() => true),
+      { description: "A person." },
+    ],
+  ])(
+    "never point at themselves, however the object is declared: %s",
+    (_label, schema, annotations) => {
+      const declared = new ModelRegistry();
+      declared.add([{ name: "Person", schema }], "test");
+      expect(serializeModels(declared)).toEqual({
+        Person: { ...annotations, ...personJson },
+      });
+    },
+  );
+
   it("refer to other models, and to themselves", () => {
     expect(bodies.Board).toEqual({
       type: "object",
@@ -353,6 +395,35 @@ describe("model bodies", () => {
       },
       required: ["name", "children"],
       additionalProperties: false,
+    });
+  });
+
+  it("are written in full when a recursive object is cloned", () => {
+    const Comment = z.object({
+      text: z.string(),
+      get replies() {
+        return z.array(Comment);
+      },
+    });
+    const commentJson = (reply: Record<string, unknown>) => ({
+      type: "object",
+      properties: {
+        text: { type: "string" },
+        replies: { type: "array", items: reply },
+      },
+      required: ["text", "replies"],
+      additionalProperties: false,
+    });
+    const declared = new ModelRegistry();
+    declared.add(
+      [{ name: "Comment", schema: Comment.refine(() => true) }],
+      "test",
+    );
+    // The replies are the object it was cloned from, which isn't the model.
+    const reply = { $ref: "#/$defs/__schema0" };
+    expect(serializeModels(declared).Comment).toEqual({
+      ...commentJson(reply),
+      $defs: { __schema0: commentJson(reply) },
     });
   });
 
