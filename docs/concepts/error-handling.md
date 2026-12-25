@@ -1,9 +1,10 @@
 # Error Handling
 
-`pumice.js` errors are **declared up front** via `.throws({...})`, on a route or on
-a [procedure](./procedures.md), then **thrown** from inside the handler. The framework matches the thrown
-value against the declaration, validates the payload, and serializes
-through the [error envelope](./response-envelope.md).
+`pumice.js` errors are **declared up front** via `.throws({...})`, on a route, a
+[procedure](./procedures.md) or a [middleware](./middleware.md), then
+**thrown** from inside the handler. The framework matches the thrown value
+against the declaration, validates the payload, and serializes through the
+[error envelope](./response-envelope.md).
 
 The shape of `c.error(...)` and what `throw <status>` does are both
 constrained by what you declare — you can't throw a status you didn't
@@ -138,12 +139,12 @@ sent with its own status, code and message, **without its `data` and
 status and code:
 
 ```text
-[UndeclaredError] PATCH /posts/:postId -> 410 GONE isn't in a .throws() of the route or its procedures, …
+[UndeclaredError] PATCH /posts/:postId -> 410 GONE isn't in a .throws() of the route, its procedures or its middleware, …
 ```
 
 Add it to a `.throws(...)` and the clients generated from the manifest know it
 too. A route that declares no `.throws(...)` at all may throw any 4xx, with
-data; so may a procedure that declares none, on such a route.
+data; so may a procedure or middleware that declares none, on such a route.
 
 Two things still answer with a 500: a declared error whose `data` or `issues`
 break their schema, and any status outside 4xx.
@@ -187,44 +188,51 @@ server
   .handle((c) => renamePost(c.procedures.post, c.body));
 ```
 
-When the route and its procedures declare the **same status**:
+When a route, its procedures and its middleware declare the **same status**:
 
 - Different codes add up: `403: { NOT_OWNER }` and `403: { READ_ONLY }` make a
   403 with both.
 - The same status or code twice is fine while `data` and `issues` match. The
-  route's `message` wins, then the last procedure's.
+  route's `message` wins, then the last procedure's, then the innermost
+  middleware's.
 - Anything else has no single type a client could rely on, so the server
   **refuses to load** and names the route: different `data` or `issues` for the
   same status or code, or a status with codes in one place and without in the
   other.
 
 `c.error(...)` in the route's handler takes what the route declares, not what
-its procedures do.
+its procedures and middleware do.
 
 ---
 
 ## Throwing from middleware
 
-Middleware has no `.throws(...)` and doesn't have `c.error(...)` typed against the route's `throws`,
-because middleware runs before the route is matched. To send an error from
-middleware, use the envelope helpers:
+A middleware declares its errors the same way, and every route in its folder
+and below gets them, for every method:
 
 ```ts
-import { createApiJsonErrorResponse } from "pumice.js";
-
-server.middleware().handle(async (c, next) => {
-  if (!isAuthorized(c)) {
-    return createApiJsonErrorResponse(403, {
-      code: "FORBIDDEN",
-      message: "Internal endpoint.",
-    });
-  }
-  return next();
-});
+// src/routes/(staff)/middleware.ts
+server
+  .middleware()
+  .throws({ 403: { STAFF_ONLY: { message: "Staff only." } } })
+  .handle(async (c, next) => {
+    if (!c.auth.data?.user.isStaff) {
+      throw c.error({ status: 403, code: "STAFF_ONLY" });
+    }
+    return next();
+  });
 ```
 
-Returning a `Response` from middleware short-circuits the pipeline; the
-route handler is not called.
+They add up with the errors of the route and its procedures by the rules above.
+A contradiction stops the server from loading here too, so give a middleware's
+errors their own codes: a `403: z.void()` in one of the routes below wouldn't
+fit next to the `403: { STAFF_ONLY }` above.
+
+Throwing after `await next()` works as well, and replaces the route's response.
+
+A `Response` that a middleware returns, for example from
+`createApiJsonErrorResponse(...)`, is sent as it is: it isn't checked against
+the contract, and the manifests don't list it.
 
 ---
 

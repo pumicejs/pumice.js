@@ -54,7 +54,7 @@ export function resolveDefaultThrowMessage(
 
 /**
  * One `throws` contract out of everything that can throw on a route: its
- * procedures in the order they run, then the route itself.
+ * middlewares and procedures in the order they run, then the route itself.
  *
  * Codes of the same status add up. A status or code two sources declare must
  * carry the same data and issues; the later message wins. Anything else has no
@@ -104,7 +104,7 @@ function mergeStatus(
 
   if (isThrowsCodeSchemaMap(earlier) || isThrowsCodeSchemaMap(later)) {
     throw new Error(
-      `${label} is declared with codes in one place and without in another. Give it a code in every .throws(), or in none.`,
+      `${label} is declared with codes in one place and without in another. Give it a code in every .throws() of the route, its procedures and its middleware, or in none.`,
     );
   }
 
@@ -125,7 +125,7 @@ function mergeEntry(
       )
     ) {
       throw new Error(
-        `${label} is declared twice with different ${part}. Use the same schema in every .throws(), or give each error its own code.`,
+        `${label} is declared twice with different ${part}. Use the same schema in every .throws() of the route, its procedures and its middleware, or give each error its own code.`,
       );
     }
   }

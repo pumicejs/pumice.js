@@ -51,16 +51,13 @@ in the same directory (e.g. ordered by their alphabetical filenames).
 ```ts
 // src/routes/(auth)/middleware.ts
 import { server } from "../../server.js";
-import { createApiJsonErrorResponse } from "pumice.js";
 
 server.middleware()
   .describe("Staff-only guard")
+  .throws({ 403: { STAFF_ONLY: { message: "Staff access required." } } })
   .handle(async (c, next) => {
     if (c.auth.data?.user.role !== "admin") {
-      return createApiJsonErrorResponse(403, {
-        code: "FORBIDDEN",
-        message: "Staff access required.",
-      });
+      throw c.error({ status: 403, code: "STAFF_ONLY" });
     }
     return next();
   });
@@ -68,16 +65,30 @@ server.middleware()
 
 The handler is `(c, next) => Response | Promise<Response>`, just like
 Hono — call `next()` to continue down the chain (`await` it to inspect or
-mutate the response), or return a `Response` directly to short-circuit
-without calling `next()`.
+mutate the response), throw `c.error(...)` to stop with an error, or return
+a `Response` directly to short-circuit without calling `next()`.
+
+### What `.throws(...)` gives you
+
+The same three forms as a route's `.throws(...)`. `c.error(...)` in the
+handler takes only what you declared, and every route in the folder and below
+gets these errors in its contract, in the manifests and in the generated
+client, without repeating them. Without `.throws(...)`, `c.error(...)` takes
+any 4xx, and a route that declares its own errors sends it as
+[undeclared](./error-handling.md#undeclared-errors).
+
+Since a middleware runs for every method, its errors are listed for every
+method. See [Throwing from middleware](./error-handling.md#throwing-from-middleware)
+for how they add up with the route's.
 
 ### What `c` contains in middleware
 
 Middleware runs **after** plugin-contributed hooks but **before** route
 validation and procedures. So `c` has:
 
-- Everything Hono's `Context` normally provides (`c.req`, `c.res`,
-  `c.header`, `c.json`, etc.).
+- What Hono's `Context` normally provides (`c.req`, `c.res`, `c.header`,
+  etc.), except `c.json` and `c.body`, which the types leave out.
+- `c.error(...)`, typed by the middleware's `.throws(...)`.
 - Plugin context fields registered by plugins that hook in before
   middleware (e.g. `c.auth` from `AuthenticationPlugin`'s hook at
   order `-1000`).
@@ -189,20 +200,29 @@ of how URLs end up looking. This is the cleanest way to express
 
 ---
 
-## Returning a `Response` vs `await next()`
+## Throwing, returning a `Response`, or `await next()`
 
-Two patterns, picked per case:
+Three patterns, picked per case:
 
-**Guard / short-circuit** — return a `Response` from middleware to stop
-the chain immediately. The route handler is not called.
+**Guard** — throw a declared error to stop the chain immediately. The route
+handler is not called.
 
 ```ts
+.throws({ 403: { STAFF_ONLY: { message: "Staff access required." } } })
 .handle(async (c, next) => {
-  if (!isAuthorized(c)) {
-    return createApiJsonErrorResponse(403, { code: "FORBIDDEN" });
+  if (!isStaff(c)) {
+    throw c.error({ status: 403, code: "STAFF_ONLY" });
   }
   return next();
 });
+```
+
+**Short-circuit** — return a `Response` for anything that isn't an error, like
+a redirect or a cached body. It's sent as it is: nothing checks it, and the
+manifests don't know about it.
+
+```ts
+.handle(async (c, next) => cache.get(c.req.path) ?? next());
 ```
 
 **Wrap** — `await next()` to let downstream run, then mutate the response

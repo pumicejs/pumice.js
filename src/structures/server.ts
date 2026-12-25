@@ -16,7 +16,6 @@ import {
   createMiddlewareBuilder,
   type MiddlewareBuilderStage,
 } from "../builders/middleware.js";
-import type { MiddlewareDefinition } from "../types/middleware.js";
 import { mergeRouteConfig } from "../config/routes.js";
 import type { RouteConfig } from "../types/config.js";
 import { getStatusMessage } from "../errors/api.js";
@@ -422,17 +421,23 @@ export class Server<
    * directory, middlewares run in registration order.
    *
    * **Hono-style flow**: receive `(c, next)`. Call `next()` to continue down
-   * the chain; return a `Response` (or resolve to one) to short-circuit. The
-   * resolved value of `next()` is the final `Response` from the route.
+   * the chain; throw `c.error({...})` or return a `Response` (or resolve to
+   * one) to short-circuit. The resolved value of `next()` is the final
+   * `Response` from the route.
+   *
+   * **Errors**: what `.throws({...})` declares joins the contract of every
+   * route the middleware runs for, so the manifests and generated clients
+   * know it.
    *
    * @example
    * ```ts
    * // src/routes/(staff)/middleware.ts — applies to every route under the (staff) group
    * server.middleware()
    *   .describe("Staff-only guard")
+   *   .throws({ 403: { STAFF_ONLY: { message: "Staff only." } } })
    *   .handle(async (c, next) => {
    *     if (!c.auth.data?.user.isStaff) {
-   *       return createApiJsonErrorResponse(403, { code: "FORBIDDEN", message: "Staff only." });
+   *       throw c.error({ status: 403, code: "STAFF_ONLY" });
    *     }
    *     return next();
    *   });
@@ -447,11 +452,7 @@ export class Server<
       TContextExtensions,
       TContextRefinementRules,
       TDefaultRouteConfig
-    >((definition) =>
-      this.routes.addMiddlewareFromCurrentFile(
-        definition as unknown as MiddlewareDefinition,
-      ),
-    );
+    >((definition) => this.routes.addMiddlewareFromCurrentFile(definition));
   }
 
   /**

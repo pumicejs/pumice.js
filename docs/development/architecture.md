@@ -34,9 +34,9 @@
       `Response` passes through.
 3. **Errors** from procedures, the handler or middleware go through `respondToThrown`: 5xx and
    plain `Error`s are logged and answered with a generic 500; a 4xx is checked against the
-   `throws` of the route and its procedures, merged once at registration (`mergeThrows`), and
-   sent as the error envelope. One the contract doesn't list is sent without its data and
-   logged once per route.
+   `throws` of the route, its procedures and its middlewares, merged once at registration
+   (`mergeThrows`), and sent as the error envelope. One the contract doesn't list is sent
+   without its data and logged once per route.
 
 Unknown paths get the 404 envelope from `app.notFound`. Plugin endpoints (`/@client`, `/@docs`)
 are plain Hono routes and don't pass through steps 2.1–2.7.

@@ -3,7 +3,11 @@ import type {
   ApplyContextRefinementRules,
   ContextRefinementRule,
 } from "./plugin.js";
-import type { Simplify } from "./schema.js";
+import type {
+  RouteThrowsSchema,
+  Simplify,
+  TypedRouteErrorFactory,
+} from "./schema.js";
 
 /**
  * Continuation passed to a middleware handler. Calling it runs the remainder
@@ -23,14 +27,19 @@ export type MiddlewareNext = () => Promise<Response>;
  * route config (e.g. `c.auth.data` becoming non-undefined when
  * `authentication.required === true` is the default). Per-route config
  * overrides are not yet applied at this layer.
+ *
+ * `c.error` takes the statuses, codes and data declared via `.throws(...)`, or
+ * any 4xx when the middleware declares none.
  */
 export type MiddlewareHandlerContext<
   TBaseContext extends object = {},
   TContextRefinementRules extends ContextRefinementRule = never,
   TDefaultRouteConfig extends object = {},
+  TThrowsSchema extends RouteThrowsSchema | undefined = undefined,
 > = Simplify<
-  Omit<Context, "json" | "body" | "error"> &
-    TBaseContext &
+  Omit<Context, "json" | "body" | "error"> & {
+    error: TypedRouteErrorFactory<TThrowsSchema>;
+  } & TBaseContext &
     ApplyContextRefinementRules<TContextRefinementRules, TDefaultRouteConfig>
 >;
 
@@ -44,11 +53,13 @@ export type MiddlewareHandler<
   TBaseContext extends object = {},
   TContextRefinementRules extends ContextRefinementRule = never,
   TDefaultRouteConfig extends object = {},
+  TThrowsSchema extends RouteThrowsSchema | undefined = undefined,
 > = (
   c: MiddlewareHandlerContext<
     TBaseContext,
     TContextRefinementRules,
-    TDefaultRouteConfig
+    TDefaultRouteConfig,
+    TThrowsSchema
   >,
   next: MiddlewareNext,
 ) => Response | void | Promise<Response | void>;
@@ -61,13 +72,17 @@ export type MiddlewareDefinition<
   TBaseContext extends object = {},
   TContextRefinementRules extends ContextRefinementRule = never,
   TDefaultRouteConfig extends object = {},
+  TThrowsSchema extends RouteThrowsSchema | undefined = undefined,
 > = {
   handle: MiddlewareHandler<
     TBaseContext,
     TContextRefinementRules,
-    TDefaultRouteConfig
+    TDefaultRouteConfig,
+    TThrowsSchema
   >;
   description?: string;
+  /** What the handler may throw; added to every route it runs for. */
+  throws?: TThrowsSchema;
   /** Absolute path of the middleware file this definition came from. */
   sourceFilePath?: string;
 };
@@ -77,16 +92,8 @@ export type MiddlewareDefinition<
  * the caller's generic parameters have been erased.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type AnyMiddlewareDefinition = MiddlewareDefinition<any, any, any>;
+export type AnyMiddlewareDefinition = MiddlewareDefinition<any, any, any, any>;
 
-export type MiddlewareRegistration<
-  TBaseContext extends object = {},
-  TContextRefinementRules extends ContextRefinementRule = never,
-  TDefaultRouteConfig extends object = {},
-> = (
-  definition: MiddlewareDefinition<
-    TBaseContext,
-    TContextRefinementRules,
-    TDefaultRouteConfig
-  >,
+export type MiddlewareRegistration = (
+  definition: AnyMiddlewareDefinition,
 ) => void;

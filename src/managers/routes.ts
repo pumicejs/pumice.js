@@ -16,10 +16,7 @@ import type {
   AnyAppliedRouteProcedure,
   AnyRouteProcedureDefinition,
 } from "../types/procedure.js";
-import type {
-  AnyMiddlewareDefinition,
-  MiddlewareDefinition,
-} from "../types/middleware.js";
+import type { AnyMiddlewareDefinition } from "../types/middleware.js";
 import {
   buildApiErrorResponse,
   createApiError,
@@ -30,7 +27,7 @@ import {
   validateRouteThrownError,
 } from "../schema/runtime.js";
 import { isZodObjectSchema } from "../schema/guards.js";
-import { getStatusMessage } from "../errors/api.js";
+import { ApiError, getStatusMessage } from "../errors/api.js";
 import { enforceBodyLimit, resolveBodyLimit } from "../http/body-limit.js";
 import { callStackFilePaths } from "../utils/call-site.js";
 import { logInfo } from "../utils/log.js";
@@ -309,7 +306,7 @@ function createUndeclaredReporter(route: string): ReportUndeclared {
     }
     reported.add(error);
     console.warn(
-      `[UndeclaredError] ${route} -> ${error} isn't in a .throws() of the route or its procedures, so it was sent without its data and generated clients don't know it.`,
+      `[UndeclaredError] ${route} -> ${error} isn't in a .throws() of the route, its procedures or its middleware, so it was sent without its data and generated clients don't know it.`,
     );
   };
 }
@@ -444,7 +441,9 @@ export class RouteManager {
    * Called by the middleware builder during middleware-file discovery.
    * Binds the definition to the directory of the current middleware file.
    */
-  public addMiddlewareFromCurrentFile(definition: MiddlewareDefinition): void {
+  public addMiddlewareFromCurrentFile(
+    definition: AnyMiddlewareDefinition,
+  ): void {
     const middlewareFilePath = this.resolveRegisteringFile(
       this.currentMiddlewareFilePath,
     );
@@ -502,6 +501,7 @@ export class RouteManager {
     const route = `${definition.method.toUpperCase()} ${routePath}`;
     const throws = mergeThrows(
       [
+        ...ancestorMiddlewares.map((middleware) => middleware.throws),
         ...activeProcedures(definition).map(
           (applied) => applied.procedure.throws,
         ),
@@ -594,7 +594,7 @@ export class RouteManager {
     const runningProcedures = activeProcedures(definition);
     const reportUndeclared = createUndeclaredReporter(route);
     // A route that declares nothing may throw any 4xx, and stays that way when
-    // a procedure it uses declares its own.
+    // a procedure or middleware it runs with declares its own.
     const routeThrows = definition.schema?.throws ? throws : undefined;
     const mergedParamsSchema = mergeOrderedParamsSchemas([
       // Procedure params come first; route params LAST so route keys win.
@@ -607,6 +607,17 @@ export class RouteManager {
     );
 
     const method = definition.method.toUpperCase();
+
+    /** `c.error`: an error without a message gets the declared one. */
+    const createDeclaredError = (
+      error: { status: number } & ContextErrorInit,
+    ) =>
+      createApiError({
+        ...error,
+        message:
+          error.message ??
+          resolveDefaultThrowMessage(throws, error.status, error.code),
+      } as never);
 
     const runPostHookPipeline = async (context: Context): Promise<Response> => {
       const requestValidation = await validateRouteRequest(
@@ -674,19 +685,6 @@ export class RouteManager {
           ...response,
           issues: response.issues as never,
         })) as unknown;
-
-      (context as unknown as { error: unknown }).error = ((
-        error: { status: number } & ContextErrorInit,
-      ) => {
-        const message =
-          error.message ??
-          resolveDefaultThrowMessage(throws, error.status, error.code);
-
-        return createApiError({
-          ...error,
-          message,
-        } as never);
-      }) as unknown;
 
       const procedureContributions: Record<string, unknown> = {};
       (
@@ -767,6 +765,9 @@ export class RouteManager {
         return tooLarge;
       }
 
+      // Before the middlewares, since they throw it too.
+      (context as unknown as { error: unknown }).error = createDeclaredError;
+
       if (middlewares.length === 0) {
         return runPostHookPipeline(context);
       }
@@ -786,9 +787,14 @@ export class RouteManager {
         };
 
         try {
-          const result = await current.handle(context as never, next);
+          const result: unknown = await current.handle(context as never, next);
           if (result instanceof Response) {
             return result;
+          }
+          // The types refuse a returned `c.error(...)`, but untyped code can
+          // still do it, and a guard must not let that request through.
+          if (result instanceof ApiError) {
+            throw result;
           }
           // A middleware that returned nothing passes on what `next()` gave it,
           // or, if it never called `next()`, lets the chain continue once.
@@ -799,7 +805,7 @@ export class RouteManager {
             "middleware",
             context,
             method,
-            routeThrows,
+            current.throws ? throws : routeThrows,
             reportUndeclared,
           );
         }
