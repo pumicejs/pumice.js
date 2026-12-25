@@ -4,6 +4,7 @@
 package-lock.json
 skills-lock.json
 fixtures/contract/
+brand/tokens/
 
 # Vendored agent skills
 .agents/

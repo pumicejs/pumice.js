@@ -15,6 +15,8 @@ What already exists, so it isn't re-derived:
   `contract.md` is the manifest contract the other two repositories depend on.
 - `.agents/skills/` (with `.claude/skills` linking to it) — the playbook's workflows, installed
   with the `skills` CLI (`skills-lock.json`), plus the local `pumice-manifest-contract`.
+- `brand/` — the logo, colors and type for all three packages; `README.md` has the rules for
+  using them. Change `source/` and run `node brand/source/build.mjs`; never edit its output.
 
 ## Commands
 
