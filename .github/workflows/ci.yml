@@ -1,11 +1,15 @@
-# Every pull request and every push to main runs the whole check, on both Node LTS lines the
-# package supports (engines: >=22). How to run the same locally: docs/development/testing.md.
+# Every pull request, and every push to main that changes more than prose, runs the whole check
+# on both Node LTS lines the package supports (engines: >=22). Each step is an npm script, so a
+# red one can be run locally: docs/development/testing.md.
 name: CI
 
 on:
+  # No paths-ignore here: main's ruleset requires both Check jobs, and a pull request whose
+  # workflow is skipped waits for them forever.
   pull_request:
   push:
     branches: [main]
+    paths-ignore: ["docs/**", "**/*.md", ".agents/**", ".claude/**"]
   # main's check by hand, for a push GitHub lost and ran nothing for.
   workflow_dispatch:
 
@@ -34,14 +38,10 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
-      - run: npm run format:check
-      - run: npm run lint
-      - run: npm run typecheck
-      # Includes the contract test: fixtures/contract/ must match what the contract app serves.
-      - run: npm test
-      - run: npm run build
+      # Format, lint, types, tests, build. The tests include the contract: fixtures/contract/ must
+      # match what the contract app serves.
+      - run: npm run check
       # Production dependencies only, so the audit means something (dev tools aren't shipped).
-      - run: npm audit --omit=dev --audit-level=high
-      # The tarball holds dist/, README, LICENSE and package.json, nothing else.
-      - name: Check the package contents
-        run: node .github/scripts/check-pack.mjs
+      - run: npm run check:audit
+      # The tarball holds everything package.json points at, and nothing it shouldn't.
+      - run: npm run check:pack

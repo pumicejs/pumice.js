@@ -24,6 +24,8 @@ The same ones CI runs (`.github/workflows/ci.yml`), on Node 22 and 24:
 npm ci
 npm run check            # format:check, lint, typecheck, test, build — run it before saying something works
 npm test                 # Vitest, in-process against the fixture apps in test/fixtures/apps/
+npm run check:audit      # CI's other two steps: advisories in production dependencies,
+npm run check:pack       # and what `npm pack` would ship (build first)
 npm run fixtures:contract  # rewrite fixtures/contract/*.json after a manifest change
 ```
 
