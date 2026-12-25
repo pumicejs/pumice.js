@@ -27,6 +27,8 @@
     "test:watch": "vitest",
     "fixtures:contract": "UPDATE_CONTRACT_FIXTURES=1 vitest run test/contract.test.ts",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm run test && npm run build",
+    "check:pack": "node .github/scripts/check-pack.mjs",
+    "check:audit": "npm audit --omit=dev --audit-level=high",
     "prepublishOnly": "npm run build"
   },
   "repository": {

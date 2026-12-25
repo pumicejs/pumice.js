@@ -50,7 +50,9 @@
 npm run check   # format:check, lint, typecheck (src + test), test, build
 ```
 
-CI runs the same on Node 22 and 24, plus `npm audit --omit=dev` and the package-contents check.
+CI runs the same on Node 22 and 24, then `npm run check:audit` (advisories in production
+dependencies) and `npm run check:pack` (what `npm pack` would ship; build first). A push to main
+that only changes prose skips it; a pull request never does, because main requires the checks.
 To try another Node line locally without installing it:
 
 ```sh
