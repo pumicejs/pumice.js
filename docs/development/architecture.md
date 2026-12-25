@@ -8,7 +8,7 @@
 | `src/structures/server.ts` | `Server`: owns the Hono app, the plugins and the `RouteManager`; `load()`, `fetch()`, `listen()`, `close()`, and the `route()` / `procedure()` / `middleware()` entry points. |
 | `src/builders/` | The fluent builders: `ServerBuilder`, the route chain (`route.ts`, mostly types), procedures, middleware. They collect a definition and hand it to the manager. |
 | `src/managers/routes.ts` | Discovery (walk, sort, import), registration (path, middlewares, manifest entry) and the per-request pipeline. Owns the declared models, so every route schema is serialized against them. |
-| `src/schema/` | `runtime.ts`: request validation, coercion, multipart extraction, error normalization, the `throws` contract. `guards.ts`: the duck-typed shape checks shared by runtime and manifest. `models.ts`: the model registry and how a schema is recognised as a model. `json-schema.ts`: Zod → JSON Schema for the manifests, with models as refs. |
+| `src/schema/` | `runtime.ts`: request validation, coercion, multipart extraction, error normalization, the check of a thrown error. `throws.ts`: the `throws` contract of a route, merged from its procedures' and its own. `guards.ts`: the duck-typed shape checks shared by runtime and manifest. `models.ts`: the model registry and how a schema is recognised as a model. `json-schema.ts`: Zod → JSON Schema for the manifests, with models as refs. |
 | `src/http/` | The JSON envelope (`json-envelope.ts`) and the body limit (`body-limit.ts`). |
 | `src/client-manifest.ts` | Turns registered routes and the declared models into the client manifest, and the types both manifests share. |
 | `src/config/routes.ts` | `mergeRouteConfig`: server defaults < route < method. |
@@ -34,7 +34,9 @@
       `Response` passes through.
 3. **Errors** from procedures, the handler or middleware go through `respondToThrown`: 5xx and
    plain `Error`s are logged and answered with a generic 500; a 4xx is checked against the
-   route's `throws` and sent as the error envelope.
+   `throws` of the route and its procedures, merged once at registration (`mergeThrows`), and
+   sent as the error envelope. One the contract doesn't list is sent without its data and
+   logged once per route.
 
 Unknown paths get the 404 envelope from `app.notFound`. Plugin endpoints (`/@client`, `/@docs`)
 are plain Hono routes and don't pass through steps 2.1–2.7.

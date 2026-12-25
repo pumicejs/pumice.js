@@ -172,6 +172,9 @@ Declares typed error variants per status:
 statuses (and codes, for code-maps) you actually declared. `throw 404`
 short-circuits the matched empty `404`.
 
+A [procedure](./procedures.md) declares its own errors, so list only what this
+handler throws; the contract and the manifests hold both.
+
 See [Error Handling](./error-handling.md) for the full spec on the
 `throws` shape.
 

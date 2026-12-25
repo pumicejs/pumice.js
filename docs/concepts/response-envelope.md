@@ -42,9 +42,9 @@ bypasses the envelope entirely.
 ```
 
 - HTTP status is whatever you threw (`throw 404`, `c.error({ status: 409 })`).
-- `code` defaults to a status-derived `"HTTP_<status>"` when no code was
-  declared and you used the shorthand `throw <status>`. When you used
-  `c.error({ code: "FOO" })`, that exact code is emitted.
+- `code` is `"API_ERROR"` when the error has none, as with the shorthand
+  `throw <status>`. When you used `c.error({ code: "FOO" })`, that exact code
+  is emitted.
 - `message` defaults to the HTTP status reason phrase
   (`getStatusMessage(status)`).
 - `data` / `issues` are present when the `throws` schema declares them
@@ -131,7 +131,7 @@ The framework matches the status against your `throws` declarations and
 sends:
 
 ```jsonc
-{ "code": "HTTP_404", "message": "Not Found", "data": null }
+{ "code": "API_ERROR", "message": "Not Found" }
 ```
 
 ### Typed `throw c.error({ ... })`

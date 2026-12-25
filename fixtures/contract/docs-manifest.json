@@ -568,6 +568,10 @@
                     }
                   }
                 }
+              },
+              "404": {
+                "kind": "descriptor",
+                "message": "No such user"
               }
             }
           },
@@ -583,6 +587,12 @@
             "response": {
               "shape": "single",
               "type": "void"
+            },
+            "throws": {
+              "404": {
+                "kind": "descriptor",
+                "message": "No such user"
+              }
             }
           },
           "routeFile": "routes/users/[userId]/route.ts"

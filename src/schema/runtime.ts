@@ -3,7 +3,7 @@ import { toJSONSchema, type z } from "zod";
 import type {
   ExplicitRouteResponse,
   RouteThrowSchema,
-  RouteThrowsCodeSchemaMap,
+  RouteThrowsSchema,
   RouteResponseSchema,
   RouteParamsSchema,
   RouteSchema,
@@ -24,7 +24,8 @@ import {
   buildApiJsonSuccessBody,
   createApiJsonErrorResponse,
 } from "../http/json-envelope.js";
-import { isThrowsCodeSchemaMap, isZodSchema } from "./guards.js";
+import { isZodSchema } from "./guards.js";
+import { findThrowEntry } from "./throws.js";
 
 type RequestValidationSuccess = {
   ok: true;
@@ -116,7 +117,8 @@ type ValidationFailure = {
 };
 
 type RequestValidationResult = RequestValidationSuccess | ValidationFailure;
-type ThrowValidationResult = { ok: true } | ValidationFailure;
+type ThrowValidationResult =
+  { ok: true; declared: boolean } | ValidationFailure;
 
 type NormalizedRouteError = {
   status: number;
@@ -681,7 +683,7 @@ async function validateThrownEntryPayload(
       };
     }
 
-    return { ok: true };
+    return { ok: true, declared: true };
   }
 
   const dataSchema = throwSchema.data;
@@ -723,7 +725,7 @@ async function validateThrownEntryPayload(
     }
   }
 
-  return { ok: true };
+  return { ok: true, declared: true };
 }
 
 function createExplicitResponseBody(response: ExplicitRouteResponse): unknown {
@@ -900,8 +902,13 @@ export async function validateRouteRequest(
   };
 }
 
+/**
+ * Checks a thrown error against a `throws` contract. Without a contract every
+ * 4xx passes; with one, `declared` says whether it lists the error, and a
+ * listed error whose payload breaks its schema is refused.
+ */
 export async function validateRouteThrownError(
-  schema: RouteSchema | undefined,
+  throws: RouteThrowsSchema | undefined,
   error: NormalizedRouteError,
 ): Promise<ThrowValidationResult> {
   if (!isClientErrorStatus(error.status)) {
@@ -918,65 +925,14 @@ export async function validateRouteThrownError(
     };
   }
 
-  const throwsSchema = schema?.throws;
-  if (!throwsSchema) {
-    return { ok: true };
+  if (!throws) {
+    return { ok: true, declared: true };
   }
 
-  const statusSchema = throwsSchema[error.status];
-  if (!statusSchema) {
-    return {
-      ok: false,
-      response: createValidationErrorResponse(
-        500,
-        "Throw status validation failed.",
-        {
-          status: error.status,
-          allowedStatuses: Object.keys(throwsSchema).map((value) =>
-            Number(value),
-          ),
-        },
-      ),
-    };
-  }
-
-  if (isThrowsCodeSchemaMap(statusSchema)) {
-    if (!error.code) {
-      return {
-        ok: false,
-        response: createValidationErrorResponse(
-          500,
-          "Throw code validation failed.",
-          {
-            status: error.status,
-            reason:
-              "A code is required for this status because throws schema is code-mapped.",
-            allowedCodes: Object.keys(statusSchema),
-          },
-        ),
-      };
-    }
-
-    const codeSchema = (statusSchema as RouteThrowsCodeSchemaMap)[error.code];
-    if (!codeSchema) {
-      return {
-        ok: false,
-        response: createValidationErrorResponse(
-          500,
-          "Throw code validation failed.",
-          {
-            status: error.status,
-            code: error.code,
-            allowedCodes: Object.keys(statusSchema),
-          },
-        ),
-      };
-    }
-
-    return validateThrownEntryPayload(codeSchema, error);
-  }
-
-  return validateThrownEntryPayload(statusSchema, error);
+  const entry = findThrowEntry(throws, error.status, error.code);
+  return entry
+    ? validateThrownEntryPayload(entry, error)
+    : { ok: true, declared: false };
 }
 
 export function normalizeHandlerSuccessResult(result: unknown): {

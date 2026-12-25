@@ -5,6 +5,11 @@ import type {
   RouteProcedureHandler,
 } from "../types/procedure.js";
 import type { ContextRefinementRule } from "../types/plugin.js";
+import type {
+  RouteThrowsSchema,
+  RouteThrowsSchemaInput,
+  RouteThrowsSchemaMap,
+} from "../types/schema.js";
 
 /**
  * Fluent builder returned by `server.procedure()`.
@@ -21,6 +26,7 @@ import type { ContextRefinementRule } from "../types/plugin.js";
  * server.procedure()
  *   ├── .config<TConfig>()        // type-only declaration of the config shape callers must pass
  *   ├── .params(zodObject)        // path-params schema merged with the route's params
+ *   ├── .throws({...})            // 4xx errors the handler throws, added to every route it runs on
  *   └── .handle(async (c) => ...) // returns a factory; call it to get a definition for `route().procedure(...)`
  * ```
  *
@@ -32,6 +38,7 @@ import type { ContextRefinementRule } from "../types/plugin.js";
  * @typeParam TBaseContext Plugin-contributed context fields visible inside the handler.
  * @typeParam TContextRefinementRules Conditional context refinements applied based on default route config.
  * @typeParam TDefaultRouteConfig Server-wide default route config used to decide which refinements apply.
+ * @typeParam TThrowsSchema Errors declared via `.throws(...)`; `undefined` means any 4xx.
  *
  * @example
  * ```ts
@@ -39,11 +46,12 @@ import type { ContextRefinementRule } from "../types/plugin.js";
  * export const userProcedure = server.procedure()
  *   .config<{ skipOwnershipCheck?: boolean }>()
  *   .params(z.object({ userId: z.coerce.number() }))
+ *   .throws({ 404: z.void(), 403: { NOT_OWNER: z.void() } })
  *   .handle(async (c) => {
  *     const user = await repos.users.find(c.params.userId);
  *     if (!user) throw c.error({ status: 404 });
  *     if (!c.config.skipOwnershipCheck && user.id !== c.auth.data.user.id) {
- *       throw c.error({ status: 403 });
+ *       throw c.error({ status: 403, code: "NOT_OWNER" });
  *     }
  *     return { user };
  *   });
@@ -60,6 +68,7 @@ export interface ProcedureBuilderStage<
   TBaseContext extends object = {},
   TContextRefinementRules extends ContextRefinementRule = never,
   TDefaultRouteConfig extends object = {},
+  TThrowsSchema extends RouteThrowsSchema | undefined = undefined,
 > {
   /**
    * Declares the config shape this procedure accepts at use-site.
@@ -85,7 +94,8 @@ export interface ProcedureBuilderStage<
     TParamsSchema,
     TBaseContext,
     TContextRefinementRules,
-    TDefaultRouteConfig
+    TDefaultRouteConfig,
+    TThrowsSchema
   >;
 
   /**
@@ -111,7 +121,46 @@ export interface ProcedureBuilderStage<
     TNextParamsSchema,
     TBaseContext,
     TContextRefinementRules,
-    TDefaultRouteConfig
+    TDefaultRouteConfig,
+    TThrowsSchema
+  >;
+
+  /**
+   * Declares the 4xx errors this procedure throws, in the same form as a
+   * route's `.throws(...)`: a schema, a `{ data?, issues?, message? }`
+   * descriptor, or a map of codes per status.
+   *
+   * Every route the procedure runs on gets them: they are checked, and listed
+   * in the manifests, together with the route's own. Codes of the same status
+   * add up; a status or code declared twice with different data or issues stops
+   * the server from loading.
+   *
+   * Constrains `c.error({ status, code?, data?, ... })` inside the handler.
+   *
+   * @example
+   * ```ts
+   * server.procedure()
+   *   .params(z.object({ postId: z.string() }))
+   *   .throws({
+   *     404: z.void(),
+   *     403: { NOT_OWNER: { message: "This isn't your post." } },
+   *   })
+   *   .handle(async (c) => {
+   *     const post = await repos.posts.find(c.params.postId);
+   *     if (!post) throw c.error({ status: 404 });
+   *     return { post };
+   *   });
+   * ```
+   */
+  throws<TNextThrowsSchema extends RouteThrowsSchemaMap>(
+    schema: TNextThrowsSchema & RouteThrowsSchemaInput<TNextThrowsSchema>,
+  ): ProcedureBuilderStage<
+    TConfig,
+    TParamsSchema,
+    TBaseContext,
+    TContextRefinementRules,
+    TDefaultRouteConfig,
+    TNextThrowsSchema
   >;
 
   /**
@@ -124,6 +173,7 @@ export interface ProcedureBuilderStage<
    *   refinements (e.g. `c.auth.data` non-optional when `authentication.required`
    *   is the default).
    * - `c.error({...})` — typed `ApiError` factory; throw to surface 4xx errors.
+   *   Takes what `.throws(...)` declares, or any 4xx when nothing is declared.
    *
    * Handler return value:
    * - Returning a non-empty object **contributes those keys** to `c.procedures`
@@ -159,7 +209,8 @@ export interface ProcedureBuilderStage<
       TContributions,
       TBaseContext,
       TContextRefinementRules,
-      TDefaultRouteConfig
+      TDefaultRouteConfig,
+      TThrowsSchema
     >,
   ): RouteProcedureFactory<
     TConfig,
@@ -167,7 +218,8 @@ export interface ProcedureBuilderStage<
     Awaited<TContributions> extends object ? Awaited<TContributions> : {},
     TBaseContext,
     TContextRefinementRules,
-    TDefaultRouteConfig
+    TDefaultRouteConfig,
+    TThrowsSchema
   >;
 }
 
@@ -184,28 +236,33 @@ export class ProcedureBuilder<
   TBaseContext extends object = {},
   TContextRefinementRules extends ContextRefinementRule = never,
   TDefaultRouteConfig extends object = {},
+  TThrowsSchema extends RouteThrowsSchema | undefined = undefined,
 > implements ProcedureBuilderStage<
   TConfig,
   TParamsSchema,
   TBaseContext,
   TContextRefinementRules,
-  TDefaultRouteConfig
+  TDefaultRouteConfig,
+  TThrowsSchema
 > {
   private paramsSchema: ProcedureParamsSchema | undefined = undefined;
+  private throwsSchema: RouteThrowsSchema | undefined = undefined;
 
   public config<TNextConfig extends object>(): ProcedureBuilderStage<
     TNextConfig,
     TParamsSchema,
     TBaseContext,
     TContextRefinementRules,
-    TDefaultRouteConfig
+    TDefaultRouteConfig,
+    TThrowsSchema
   > {
     return this as unknown as ProcedureBuilderStage<
       TNextConfig,
       TParamsSchema,
       TBaseContext,
       TContextRefinementRules,
-      TDefaultRouteConfig
+      TDefaultRouteConfig,
+      TThrowsSchema
     >;
   }
 
@@ -216,7 +273,8 @@ export class ProcedureBuilder<
     TNextParamsSchema,
     TBaseContext,
     TContextRefinementRules,
-    TDefaultRouteConfig
+    TDefaultRouteConfig,
+    TThrowsSchema
   > {
     this.paramsSchema = schema;
     return this as unknown as ProcedureBuilderStage<
@@ -224,7 +282,29 @@ export class ProcedureBuilder<
       TNextParamsSchema,
       TBaseContext,
       TContextRefinementRules,
-      TDefaultRouteConfig
+      TDefaultRouteConfig,
+      TThrowsSchema
+    >;
+  }
+
+  public throws<TNextThrowsSchema extends RouteThrowsSchemaMap>(
+    schema: TNextThrowsSchema & RouteThrowsSchemaInput<TNextThrowsSchema>,
+  ): ProcedureBuilderStage<
+    TConfig,
+    TParamsSchema,
+    TBaseContext,
+    TContextRefinementRules,
+    TDefaultRouteConfig,
+    TNextThrowsSchema
+  > {
+    this.throwsSchema = schema;
+    return this as unknown as ProcedureBuilderStage<
+      TConfig,
+      TParamsSchema,
+      TBaseContext,
+      TContextRefinementRules,
+      TDefaultRouteConfig,
+      TNextThrowsSchema
     >;
   }
 
@@ -235,7 +315,8 @@ export class ProcedureBuilder<
       TContributions,
       TBaseContext,
       TContextRefinementRules,
-      TDefaultRouteConfig
+      TDefaultRouteConfig,
+      TThrowsSchema
     >,
   ): RouteProcedureFactory<
     TConfig,
@@ -243,9 +324,11 @@ export class ProcedureBuilder<
     Awaited<TContributions> extends object ? Awaited<TContributions> : {},
     TBaseContext,
     TContextRefinementRules,
-    TDefaultRouteConfig
+    TDefaultRouteConfig,
+    TThrowsSchema
   > {
     const paramsSchema = this.paramsSchema as TParamsSchema | undefined;
+    const throws = this.throwsSchema as TThrowsSchema | undefined;
 
     const factory = ((config?: TConfig) => {
       const definition: RouteProcedureDefinition<
@@ -254,10 +337,12 @@ export class ProcedureBuilder<
         Awaited<TContributions> extends object ? Awaited<TContributions> : {},
         TBaseContext,
         TContextRefinementRules,
-        TDefaultRouteConfig
+        TDefaultRouteConfig,
+        TThrowsSchema
       > = {
         config: (config ?? ({} as TConfig)) as TConfig,
         paramsSchema,
+        throws,
         handler: handler as unknown as RouteProcedureHandler<
           TConfig,
           TParamsSchema,
@@ -267,7 +352,8 @@ export class ProcedureBuilder<
           | void,
           TBaseContext,
           TContextRefinementRules,
-          TDefaultRouteConfig
+          TDefaultRouteConfig,
+          TThrowsSchema
         >,
       };
       return definition;
@@ -277,7 +363,8 @@ export class ProcedureBuilder<
       Awaited<TContributions> extends object ? Awaited<TContributions> : {},
       TBaseContext,
       TContextRefinementRules,
-      TDefaultRouteConfig
+      TDefaultRouteConfig,
+      TThrowsSchema
     >;
 
     return factory;

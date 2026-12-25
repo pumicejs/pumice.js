@@ -358,6 +358,7 @@ export class Server<
    * server.procedure()
    *   ├── .config<TConfig>()        // type-only: declares the config shape callers must pass
    *   ├── .params(zodObject)        // params merged with the route's params (route wins on collision)
+   *   ├── .throws({...})            // 4xx errors it throws, added to every route it runs on
    *   └── .handle(async (c) => ...) // returns a factory; call it with config to apply on a route
    * ```
    *
@@ -375,11 +376,12 @@ export class Server<
    * export const userProcedure = server.procedure()
    *   .config<{ skipOwnershipCheck?: boolean }>()
    *   .params(z.object({ userId: z.coerce.number() }))
+   *   .throws({ 404: z.void(), 403: { NOT_OWNER: z.void() } })
    *   .handle(async (c) => {
    *     const user = await repos.users.findUnique({ where: { id: c.params.userId } });
    *     if (!user) throw c.error({ status: 404 });
    *     if (!c.config.skipOwnershipCheck && user.id !== c.auth.data.user.id) {
-   *       throw c.error({ status: 403 });
+   *       throw c.error({ status: 403, code: "NOT_OWNER" });
    *     }
    *     return { user };
    *   });

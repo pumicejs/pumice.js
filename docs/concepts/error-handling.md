@@ -1,7 +1,7 @@
 # Error Handling
 
-`pumice.js` errors are **declared up front** on each route via `.throws({...})`,
-then **thrown** from inside the handler. The framework matches the thrown
+`pumice.js` errors are **declared up front** via `.throws({...})`, on a route or on
+a [procedure](./procedures.md), then **thrown** from inside the handler. The framework matches the thrown
 value against the declaration, validates the payload, and serializes
 through the [error envelope](./response-envelope.md).
 
@@ -129,34 +129,83 @@ payload to provide. For everything else, use `c.error({...})`.
 
 ---
 
+## Undeclared errors
+
+The types keep you to what you declared, but a plain `throw 404`, or an error
+from shared code, can still reach a route that doesn't list it. Such a 4xx is
+sent with its own status, code and message, **without its `data` and
+`issues`** (nothing has declared them fit to send), and logged once per route,
+status and code:
+
+```text
+[UndeclaredError] PATCH /posts/:postId -> 410 GONE isn't in a .throws() of the route or its procedures, …
+```
+
+Add it to a `.throws(...)` and the clients generated from the manifest know it
+too. A route that declares no `.throws(...)` at all may throw any 4xx, with
+data; so may a procedure that declares none, on such a route.
+
+Two things still answer with a 500: a declared error whose `data` or `issues`
+break their schema, and any status outside 4xx.
+
+---
+
 ## Throwing from procedures
 
-Procedures use the same `c.error(...)` helper. Throwing from a procedure
-short-circuits the route just like throwing from the handler — the
-procedure does not need to return a value when it throws:
+A procedure declares the errors it throws itself, in the same three forms.
+Throwing short-circuits the route just like throwing from the handler, so the
+procedure doesn't need to return a value when it throws:
 
 ```ts
-export const userProcedure = server
+export const postProcedure = server
   .procedure()
-  .params(z.object({ userId: z.coerce.number() }))
+  .params(z.object({ postId: z.string() }))
+  .throws({
+    404: z.void(),
+    403: { NOT_OWNER: { message: "This isn't your post." } },
+  })
   .handle(async (c) => {
-    const user = await db.users.find(c.params.userId);
-    if (!user) throw c.error({ status: 404, message: "User not found." });
-    return { user };
+    const post = await db.posts.find(c.params.postId);
+    if (!post) throw c.error({ status: 404 });
+    if (post.ownerId !== c.auth.data.user.id) {
+      throw c.error({ status: 403, code: "NOT_OWNER" });
+    }
+    return { post };
   });
 ```
 
-For the procedure's typing to allow `c.error({ status: 404 })`, the
-**route** that attaches the procedure must declare `404` in `.throws(...)`.
-Procedures don't have their own `throws` declaration — they ride on the
-route's, which is the cleanest way to keep error contracts in one place
-per endpoint.
+Every route the procedure runs on gets these errors in its contract and in the
+manifests, next to its own; `applyOnMethods` is respected. The route declares
+only what its handler throws:
+
+```ts
+server
+  .route()
+  .procedure(postProcedure())                                  // 404, 403 NOT_OWNER
+  .patch()
+  .throws({ 409: { TITLE_TAKEN: { message: "Title taken." } } }) // and 409 TITLE_TAKEN
+  .handle((c) => renamePost(c.procedures.post, c.body));
+```
+
+When the route and its procedures declare the **same status**:
+
+- Different codes add up: `403: { NOT_OWNER }` and `403: { READ_ONLY }` make a
+  403 with both.
+- The same status or code twice is fine while `data` and `issues` match. The
+  route's `message` wins, then the last procedure's.
+- Anything else has no single type a client could rely on, so the server
+  **refuses to load** and names the route: different `data` or `issues` for the
+  same status or code, or a status with codes in one place and without in the
+  other.
+
+`c.error(...)` in the route's handler takes what the route declares, not what
+its procedures do.
 
 ---
 
 ## Throwing from middleware
 
-Middleware doesn't have `c.error(...)` typed against the route's `throws`,
+Middleware has no `.throws(...)` and doesn't have `c.error(...)` typed against the route's `throws`,
 because middleware runs before the route is matched. To send an error from
 middleware, use the envelope helpers:
 
@@ -225,10 +274,7 @@ When calling into a lower-level library, convert opaque errors into typed
 envelope errors at the boundary:
 
 ```ts
-.throws({
-  409: { CONFLICT: { message: "Database state conflict." } },
-  500: { message: "Unexpected error." },
-})
+.throws({ 409: { CONFLICT: { message: "Database state conflict." } } })
 .handle(async (c) => {
   try {
     return await db.transaction(async () => doWork());
@@ -236,7 +282,7 @@ envelope errors at the boundary:
     if (e instanceof db.UniqueConstraintError) {
       throw c.error({ status: 409, code: "CONFLICT" });
     }
-    throw c.error({ status: 500 });   // explicit > implicit 500
+    throw e;   // unexpected: logged, answered with a generic 500
   }
 });
 ```
@@ -285,7 +331,9 @@ Use the `issues` slot for structured field-level validation breakdowns:
 });
 ```
 
-Clients can switch on `body.code` for per-case UI.
+Clients can switch on `body.code` for per-case UI. A client generated by
+[`@pumicejs/client`](../plugins/client-generation.md) has the declared statuses,
+codes and data as types.
 
 ---
 
