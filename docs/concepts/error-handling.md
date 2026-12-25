@@ -244,10 +244,13 @@ declaration:
 | Status | Cause | Code in body |
 |---|---|---|
 | `400` | Validation failure of `body` / `query` / `headers` / `params` / files | Zod-derived; includes `issues` |
+| `400` | `IdempotencyPlugin`: no key where one is required, or a malformed one | `"IDEMPOTENCY_KEY_REQUIRED"`, `"IDEMPOTENCY_KEY_INVALID"` |
 | `401` | `AuthenticationPlugin` when `required` and request is anonymous | `"UNAUTHORIZED"` |
 | `403` | `ClientGenerationPlugin` / `DocsPlugin` authenticator rejected | `"FORBIDDEN"` (overridable) |
 | `404` | URL didn't match any route | `"NOT_FOUND"` |
+| `409` | `IdempotencyPlugin`: the first request with the key is still running | `"IDEMPOTENCY_IN_PROGRESS"` |
 | `413` | Request body above the route's `bodyLimit` (default 1 MiB) | `"PAYLOAD_TOO_LARGE"` |
+| `422` | `IdempotencyPlugin`: the key was used for another request | `"IDEMPOTENCY_KEY_REUSED"` |
 | `429` | `RatelimitPlugin` bucket exceeded or hard-blocked | `"RATE_LIMITED"` (overridable) |
 | `500` | Uncaught error inside a handler / procedure / middleware | `"INTERNAL_ERROR"` |
 

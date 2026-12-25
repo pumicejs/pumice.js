@@ -19,11 +19,8 @@ import {
   type RatelimitAlgorithmName,
 } from "./algorithms.js";
 import { InMemoryRatelimitStore } from "./store.js";
-import {
-  buildRuleKey,
-  defaultUserId,
-  type ScopeResolverOptions,
-} from "./scope.js";
+import { buildRuleKey, type ScopeResolverOptions } from "./scope.js";
+import { defaultUserId } from "../user-id.js";
 import { createApiJsonErrorResponse } from "../../http/json-envelope.js";
 import { resolveClientIp, type TrustProxy } from "../../utils/client-ip.js";
 

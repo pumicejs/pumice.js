@@ -5,7 +5,7 @@ server
   .route()
   .post()
   .describe("Run a job")
-  .config({ docs: { hidden: true } })
+  .config({ docs: { hidden: true }, idempotency: true })
   .response(Job)
   .handle(() => ({ id: "j1", state: "queued" as const }))
   .get()

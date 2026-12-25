@@ -9,6 +9,11 @@ export {
   RatelimitPlugin,
   InMemoryRatelimitStore,
 } from "./plugins/ratelimit/index.js";
+export { RequestIdPlugin } from "./plugins/request-id.js";
+export {
+  IdempotencyPlugin,
+  InMemoryIdempotencyStore,
+} from "./plugins/idempotency/index.js";
 export { z } from "zod";
 export type {
   ServerConstructOptions,
@@ -67,6 +72,15 @@ export type {
   RatelimitLimitReachedInfo,
 } from "./plugins/ratelimit/types.js";
 export type { RatelimitPluginOptions } from "./plugins/ratelimit/index.js";
+export type { RequestIdPluginOptions } from "./plugins/request-id.js";
+export type { IdempotencyPluginOptions } from "./plugins/idempotency/index.js";
+export type {
+  IdempotencyRecord,
+  IdempotencyRouteConfigExtension,
+  IdempotencyStore,
+  IdempotencyStoredResponse,
+  RouteIdempotencyConfig,
+} from "./plugins/idempotency/types.js";
 export type {
   RouteSchema,
   RouteResponseSchema,

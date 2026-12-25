@@ -6,7 +6,7 @@ server
   .params(z.object({ userId: z.string() }))
   .post()
   .describe("Upload photos")
-  .config({ docs: { tags: ["media"] } })
+  .config({ docs: { tags: ["media"] }, idempotency: { required: true } })
   .files({
     minCount: 1,
     maxCount: 5,

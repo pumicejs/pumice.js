@@ -9,28 +9,31 @@
 | `src/builders/` | The fluent builders: `ServerBuilder`, the route chain (`route.ts`, mostly types), procedures, middleware. They collect a definition and hand it to the manager. |
 | `src/managers/routes.ts` | Discovery (walk, sort, import), registration (path, middlewares, manifest entry) and the per-request pipeline. Owns the declared models, so every route schema is serialized against them. |
 | `src/schema/` | `runtime.ts`: request validation, coercion, multipart extraction, error normalization, the check of a thrown error. `throws.ts`: the `throws` contract of a route, merged from its procedures' and its own. `guards.ts`: the duck-typed shape checks shared by runtime and manifest. `models.ts`: the model registry and how a schema is recognised as a model. `json-schema.ts`: Zod → JSON Schema for the manifests, with models as refs. |
-| `src/http/` | The JSON envelope (`json-envelope.ts`) and the body limit (`body-limit.ts`). |
+| `src/http/` | The JSON envelope (`json-envelope.ts`), the body limit (`body-limit.ts`) and the request ID on the context and in log lines (`request-id.ts`). |
 | `src/client-manifest.ts` | Turns registered routes and the declared models into the client manifest, and the types both manifests share. |
 | `src/config/routes.ts` | `mergeRouteConfig`: server defaults < route < method. |
 | `src/errors/api.ts` | `ApiError` and status texts. |
 | `src/parser.ts` | File path → URL path. |
-| `src/plugins/` | Every optional feature: authentication, rate limiting, CORS, logging, client generation, docs. |
+| `src/plugins/` | Every optional feature: authentication, rate limiting, idempotency, request IDs, CORS, logging, client generation, docs. |
 | `src/types/` | Types only (`import type` from here), plus one tiny runtime helper in `authentication.ts`. |
 | `src/utils/` | Generic helpers with no framework knowledge: `types.ts` (type-level), `log.ts` (the one stdout writer), `call-site.ts` (files on the call stack), `client-ip.ts` (socket address and `trustProxy`). |
 
 ## A request, start to finish
 
-1. **Hono app-level middleware** that plugins installed with `app.use("*")`: CORS, the logger.
+1. **Hono app-level middleware** that plugins installed with `app.use("*")`: the request ID, CORS,
+   the logger.
 2. **The route's handler** (one per method and path, built in `createValidatedHandler`):
    1. The effective config: `mergeRouteConfig(server defaults, route + method config)`.
    2. **Hooks** (`beforeValidationHooks`), sorted by `order`: authentication (-1000) sets
       `c.auth` and may answer 401; rate limiting (-500) may answer 429.
    3. **The body limit** (`http/body-limit.ts`): 413 before anything reads the body.
    4. **Directory middlewares**, outermost first, each with its own memoized `next()`.
-   5. **Validation** (`schema/runtime.ts`): body or multipart, query, headers, params; 400 with
+   5. **Around hooks** (`aroundHooks`), each wrapping the rest of this list: idempotency answers a
+      repeated request here.
+   6. **Validation** (`schema/runtime.ts`): body or multipart, query, headers, params; 400 with
       every issue at once.
-   6. **Procedures**, in attachment order, filling `c.procedures`.
-   7. **The handler.** A plain value or `c.response(...)` becomes the success envelope; a
+   7. **Procedures**, in attachment order, filling `c.procedures`.
+   8. **The handler.** A plain value or `c.response(...)` becomes the success envelope; a
       `Response` passes through.
 3. **Errors** from procedures, the handler or middleware go through `respondToThrown`: 5xx and
    plain `Error`s are logged and answered with a generic 500; a 4xx is checked against the
@@ -39,7 +42,7 @@
    without its data and logged once per route.
 
 Unknown paths get the 404 envelope from `app.notFound`. Plugin endpoints (`/@client`, `/@docs`)
-are plain Hono routes and don't pass through steps 2.1–2.7.
+are plain Hono routes and don't pass through steps 2.1–2.8.
 
 ## Discovery
 
@@ -69,7 +72,7 @@ plugin may:
 
 - install Hono middleware or routes on `app` (CORS, logger, `/@client`, `/@docs`);
 - wrap `server.routes.addFromCurrentFile` to add a hook to every route (authentication, rate
-  limiting). This is the seam today; a proper hook registry is on the roadmap.
+  limiting, idempotency). This is the seam today; a proper hook registry is on the roadmap.
 
 Plugins are applied in registration order, once, before discovery.
 

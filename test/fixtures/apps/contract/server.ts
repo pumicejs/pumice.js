@@ -2,6 +2,7 @@ import {
   AuthenticationPlugin,
   ClientGenerationPlugin,
   DocsPlugin,
+  IdempotencyPlugin,
   RatelimitPlugin,
   Server,
 } from "pumice.js";
@@ -45,6 +46,7 @@ export const server = new Server({ rootDir: import.meta.dirname })
     }),
   )
   .use(RatelimitPlugin())
+  .use(IdempotencyPlugin())
   .use(ClientGenerationPlugin())
   .use(
     DocsPlugin({

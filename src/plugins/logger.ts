@@ -1,4 +1,5 @@
 import type { ServerPlugin } from "../types/plugin.js";
+import { requestIdLogSuffix } from "../http/request-id.js";
 import { resolveClientIp, type TrustProxy } from "../utils/client-ip.js";
 
 type LoggerLike = Pick<Console, "info" | "error">;
@@ -47,6 +48,8 @@ export type LoggerPluginOptions = {
  * - `[REQUEST] METHOD /path ip=... ua="..."`
  * - `[RESPONSE] METHOD /path status=... duration_ms=... content_length=...`
  *
+ * With `RequestIdPlugin` registered first, both end in `request_id=...`.
+ *
  * Client IP resolution follows `x-forwarded-for` (first entry) →
  * `x-real-ip` → `cf-connecting-ip`, so the plugin works behind the common
  * proxy / CDN setups.
@@ -81,7 +84,7 @@ export class LoggerPlugin implements ServerPlugin {
 
       if (shouldLogStart) {
         logger.info(
-          `[REQUEST] ${method} ${path} ip=${clientIp} ua="${userAgent}"`,
+          `[REQUEST] ${method} ${path} ip=${clientIp} ua="${userAgent}"${requestIdLogSuffix(context)}`,
         );
       }
 
@@ -90,7 +93,7 @@ export class LoggerPlugin implements ServerPlugin {
       } catch (error) {
         const durationMs = Date.now() - startTime;
         logger.error(
-          `[RESPONSE] ${method} ${path} status=500 duration_ms=${durationMs} error=true`,
+          `[RESPONSE] ${method} ${path} status=500 duration_ms=${durationMs} error=true${requestIdLogSuffix(context)}`,
         );
         throw error;
       }
@@ -104,7 +107,7 @@ export class LoggerPlugin implements ServerPlugin {
       const contentLength =
         context.res.headers.get("content-length") ?? "unknown";
       logger.info(
-        `[RESPONSE] ${method} ${path} status=${status} duration_ms=${durationMs} content_length=${contentLength}`,
+        `[RESPONSE] ${method} ${path} status=${status} duration_ms=${durationMs} content_length=${contentLength}${requestIdLogSuffix(context)}`,
       );
     });
   }
