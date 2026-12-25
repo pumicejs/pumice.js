@@ -31,7 +31,8 @@ API without ceremony.
   errors like a route.
 - **Plugins** — first-class extension model with typed context contributions,
   route config extensions, and context refinements. Ships with CORS, logger,
-  authentication, and client-manifest generation.
+  authentication, rate limiting, request IDs, idempotency keys, and the client
+  and docs manifests.
 - **Typed response envelope** — uniform success/error JSON shape
   (`{ code, message, data }`), with `c.returns(...)`, `c.response(...)`, and
   `c.error(...)` helpers that stay aligned with the declared schemas.
@@ -432,6 +433,20 @@ new ServerBuilder().use(new LoggerPlugin(/* options */));
 Options: `logger` (default `console`), `logRequestStart`, `logResponseEnd`,
 and `trustProxy` for the logged `ip=` (same meaning as the rate limiter's).
 
+### `RequestIdPlugin`
+
+Gives every request an ID: `c.requestId`, an `x-request-id` response header,
+and `request_id=...` in the log lines. Register it before `LoggerPlugin`.
+
+```ts
+import { LoggerPlugin, RequestIdPlugin } from "pumice.js";
+
+new ServerBuilder().use(RequestIdPlugin()).use(new LoggerPlugin());
+```
+
+A usable `x-request-id` on the request is kept; `acceptIncoming: false` always
+creates a new one. See [docs/plugins/request-id.md](./docs/plugins/request-id.md).
+
 ### `AuthenticationPlugin`
 
 Injects an auth state on `c.<field>` (default `c.auth`) and gates routes
@@ -657,6 +672,24 @@ entry that many hops from the right of `X-Forwarded-For`, and anything a
 client prepended is ignored. Requests without a known address (for example
 `server.fetch()` without Node bindings) share one bucket.
 
+### `IdempotencyPlugin`
+
+Lets a client retry a write without it happening twice: requests with the same
+`Idempotency-Key` header run once, and repeats get the first response back.
+
+```ts
+import { IdempotencyPlugin } from "pumice.js";
+
+new ServerBuilder().use(IdempotencyPlugin());
+
+server.route().post().config({ idempotency: { required: true } }).handle(...);
+```
+
+Routes opt in with `idempotency: true` or `{ required: true }`. Only responses
+below 400 are remembered, for 24 hours by default (`ttl`). The default store is
+in memory, for a single process; pass `store` when you run several. See
+[docs/plugins/idempotency.md](./docs/plugins/idempotency.md).
+
 ### `ClientGenerationPlugin`
 
 Serves a filtered JSON manifest of every route at `GET /@client` (path
@@ -725,18 +758,18 @@ context refinement rules — all typed and propagated through the server.
 ```ts
 import type { ServerPlugin } from "pumice.js";
 
-const RequestIdPlugin: ServerPlugin<{ requestId: string }> = {
-  id: "my-app/request-id",
+const StartTimePlugin: ServerPlugin<{ startedAt: number }> = {
+  id: "my-app/start-time",
   unique: true,
   apply({ app }) {
     app.use(async (c, next) => {
-      (c as any).requestId = crypto.randomUUID();
+      (c as any).startedAt = Date.now();
       await next();
     });
   },
 };
 
-// Now c.requestId: string is available on every route
+// Now c.startedAt: number is available on every route
 ```
 
 ---
@@ -845,7 +878,7 @@ return createApiJsonErrorResponse(403, { code: "FORBIDDEN", message: "..." });
 ### Values
 
 - `Server`, `ServerBuilder`
-- `CorsPlugin`, `LoggerPlugin`, `AuthenticationPlugin`, `ClientGenerationPlugin`, `RatelimitPlugin`, `InMemoryRatelimitStore`, `DocsPlugin`
+- `CorsPlugin`, `LoggerPlugin`, `AuthenticationPlugin`, `ClientGenerationPlugin`, `RatelimitPlugin`, `InMemoryRatelimitStore`, `RequestIdPlugin`, `IdempotencyPlugin`, `InMemoryIdempotencyStore`, `DocsPlugin`
 - `z` (re-export from Zod)
 - `buildApiJsonSuccessBody`, `createApiJsonErrorResponse`, `createApiJsonSuccessResponse`
 - `CLIENT_MANIFEST_METHOD_ORDER`
@@ -860,9 +893,10 @@ return createApiJsonErrorResponse(403, { code: "FORBIDDEN", message: "..." });
 - **Files**: `FileConfig`, `FilesConfig`, `UploadedFile`, `AllowedFileType`
 - **Client manifest**: `ClientManifest`, `ClientManifestFramework`, `ClientManifestMeta`, `ClientManifestMethod`, `ClientManifestRoute`, `ClientManifestRoutesByPath`, `ClientManifestSchema`, `ClientManifestJsonSchema`, `ClientManifestResponse`, `ClientManifestThrowEntry`, `ClientManifestFile`, `ClientManifestFiles`, `RouteManifestSource`, `ClientGenerationPluginOptions`, `ClientGenerationRouteConfigExtension`, `ClientManifestGenerationAccess`
 - **JSON envelope**: `ApiJsonSuccessBody`, `ApiJsonErrorBody`
-- **Plugin options**: `LoggerPluginOptions`, `RatelimitPluginOptions`, `DocsPluginOptions`
+- **Plugin options**: `LoggerPluginOptions`, `RatelimitPluginOptions`, `RequestIdPluginOptions`, `IdempotencyPluginOptions`, `DocsPluginOptions`
 - **Docs**: `DocsTagDefinition`, `DocsGroupDefinition`, `DocsGroupMatch`, `DocsRouteMetadata`, `DocsRouteExample`, `DocsRouteConfigExtension`, `DocsUnknownReferenceStrategy`, `DocsManifestTag`, `DocsManifestRoute`, `DocsManifestGroup`, `DocsManifest`, `DocsManifestAccess`
 - **Ratelimit**: `RatelimitRule`, `RatelimitFixedWindowRule`, `RatelimitSlidingWindowRule`, `RatelimitTokenBucketRule`, `RatelimitLeakyBucketRule`, `RouteRatelimitConfig`, `RatelimitRouteConfigExtension`, `RatelimitScopePart`, `RatelimitScopeExpression`, `RatelimitDynamicNumber`, `RatelimitState`, `RatelimitConsumeResult`, `RatelimitingHelpers`, `RatelimitingRuleHelpers`, `RatelimitStore`, `RatelimitStateRecord`, `RatelimitLimitReachedInfo`
+- **Idempotency**: `RouteIdempotencyConfig`, `IdempotencyRouteConfigExtension`, `IdempotencyStore`, `IdempotencyRecord`, `IdempotencyStoredResponse`
 
 ---
 

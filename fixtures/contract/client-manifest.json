@@ -169,7 +169,8 @@
       "routeLevelConfig": {
         "docs": {
           "hidden": true
-        }
+        },
+        "idempotency": true
       },
       "methods": {
         "get": {
@@ -201,6 +202,7 @@
             "docs": {
               "hidden": true
             },
+            "idempotency": true,
             "bodyLimit": 1048576
           },
           "beforeValidationHooksCount": 2,
@@ -976,6 +978,9 @@
           "tags": [
             "media"
           ]
+        },
+        "idempotency": {
+          "required": true
         }
       },
       "params": {
@@ -1005,6 +1010,9 @@
               "tags": [
                 "media"
               ]
+            },
+            "idempotency": {
+              "required": true
             },
             "bodyLimit": 4259840
           },

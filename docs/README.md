@@ -58,6 +58,8 @@ keys it contributes, type refinements, and recipes.
 - [`LoggerPlugin`](./plugins/logger.md) — request/response lifecycle logs
 - [`AuthenticationPlugin`](./plugins/authentication.md) — per-request auth, with `required` gating
 - [`RatelimitPlugin`](./plugins/ratelimit.md) — pluggable rate limiting (4 algorithms, stacked rules, `c.ratelimiting`)
+- [`RequestIdPlugin`](./plugins/request-id.md) — an ID per request, in `c.requestId`, the response and the logs
+- [`IdempotencyPlugin`](./plugins/idempotency.md) — retried writes run once (`Idempotency-Key`)
 - [`ClientGenerationPlugin`](./plugins/client-generation.md) — JSON manifest at `/@client` for codegen
 - [`DocsPlugin`](./plugins/docs.md) — tags + customizable groups for the docs generator
 
@@ -68,6 +70,8 @@ keys it contributes, type refinements, and recipes.
 | Add bearer auth and require it by default | [`AuthenticationPlugin`](./plugins/authentication.md) |
 | Per-tier ratelimits using `c.auth` | [`RatelimitPlugin` — Dynamic limits](./plugins/ratelimit.md#dynamic-limits) |
 | Throttle failed logins without consuming on success | [`RatelimitPlugin` — Manual mode](./plugins/ratelimit.md#manual-mode-cratelimiting-helpers) |
+| Match a reported error to its log lines | [`RequestIdPlugin`](./plugins/request-id.md) |
+| Make retried orders or payments safe | [`IdempotencyPlugin`](./plugins/idempotency.md) |
 | Hide a route from the manifest | [`ClientGenerationPlugin`](./plugins/client-generation.md) |
 | Describe `User` once in the manifests | [Models](./concepts/models.md) |
 | Group routes in the docs UI | [`DocsPlugin` — Grouping](./plugins/docs.md#grouping) |

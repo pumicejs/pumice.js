@@ -100,7 +100,8 @@ export type ServerPlugin<
    *
    * Called once at boot. Typical operations:
    * - `app.use(...)` / `app.get(...)` to mount middleware or HTTP routes.
-   * - Wrap `server.routes.addFromCurrentFile` to attach `beforeValidationHooks`.
+   * - Wrap `server.routes.addFromCurrentFile` to attach `beforeValidationHooks`
+   *   or `aroundHooks`.
    * - Read server state for diagnostics (`server.getClientManifest()`, etc.).
    *
    * For JSON endpoints registered here, use `createApiJsonSuccessResponse` and

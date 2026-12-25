@@ -104,6 +104,11 @@ Useful when you only care about completed requests + their status.
 The original exception is re-thrown after logging, so downstream error
 handlers still see it.
 
+### With request IDs
+
+When [`RequestIdPlugin`](./request-id.md) is registered before this plugin,
+every line ends in ` request_id=<ID>`.
+
 ---
 
 ## Plugin contributions
@@ -137,11 +142,9 @@ you want.
 
 ### Correlate with request ids
 
-Combine with your own request-id plugin (see [Plugins → tracing
-example](../concepts/plugins.md#putting-it-together-a-tracing-plugin))
-and include `c.requestId` in your structured logger's payload — you'll
-end up with one log entry per request that ties together middleware logs,
-audit logs, and the lifecycle line.
+Register [`RequestIdPlugin`](./request-id.md) before `LoggerPlugin`: every line
+then ends in `request_id=...`, and `c.requestId` is there for your own log
+lines, so all lines of one request can be found together.
 
 ---
 

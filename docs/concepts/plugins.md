@@ -28,20 +28,20 @@ of the plugin contract. For docs on each shipped plugin, see the
 ```ts
 import type { ServerPlugin } from "pumice.js";
 
-type MyContextExtensions = { requestId: string };
+type MyContextExtensions = { startedAt: number };
 type MyRouteConfigExtensions = { trace?: boolean };
 type MyContextRefinementRules = never; // can add later
 
-const RequestIdPlugin: ServerPlugin<
+const StartTimePlugin: ServerPlugin<
   MyContextExtensions,
   MyRouteConfigExtensions,
   MyContextRefinementRules
 > = {
-  id: "my-app/request-id",
+  id: "my-app/start-time",
   unique: true,
   apply({ server, app }) {
     app.use(async (c, next) => {
-      (c as any).requestId = crypto.randomUUID();
+      (c as any).startedAt = Date.now();
       await next();
     });
   },
@@ -185,7 +185,7 @@ Plugins like `ClientGenerationPlugin` (`GET /@client`) and `DocsPlugin`
 Two optional fields:
 
 - **`id`** — stable string, conventionally `<package>/<feature>`
-  (`"pumice.js/authentication"`, `"my-app/request-id"`). Required when
+  (`"pumice.js/authentication"`, `"my-app/start-time"`). Required when
   `unique` is `true`.
 - **`unique: true`** — registering twice with the same `id` throws at
   `server.use()` / `ServerBuilder.use()` time.
@@ -236,6 +236,25 @@ Useful order conventions:
 
 A hook returning a `Response` short-circuits the route — no further hooks
 run, no validation, no middleware, no procedures, no handler.
+
+### Around hooks
+
+An around hook wraps validation, procedures and the handler, and gets their
+response, with errors already turned into theirs. Add it the same way, under
+`aroundHooks`:
+
+```ts
+{
+  order: 0,                               // lower number = further out
+  run: async (context, routeConfig, next) => {
+    const response = await next();        // at most once; or answer yourself
+    return response;
+  },
+}
+```
+
+It runs inside the directory middlewares and after the body limit, so it may
+read the body through `context.req`. `IdempotencyPlugin` is built on it.
 
 ---
 

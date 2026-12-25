@@ -250,6 +250,7 @@ them:
 | Status | Source |
 |---|---|
 | `400` | Validation failure (`params`, `body`, `query`, `headers`, `files`) |
+| `400`, `409`, `422` | `IdempotencyPlugin`, about the request's `Idempotency-Key` |
 | `401` | `AuthenticationPlugin` when `authentication.required: true` and no valid auth |
 | `403` | `ClientGenerationPlugin` / `DocsPlugin` authenticator returning `{ allow: false }` |
 | `404` | Unknown URL (built-in not-found handler) |

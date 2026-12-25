@@ -55,6 +55,26 @@ export type RouteBeforeValidationHook<
 };
 
 /**
+ * Wraps the inner part of a route's pipeline: request validation, procedures
+ * and the handler, errors already turned into their responses. It runs inside
+ * the directory middlewares, so their guards have passed and what they add to
+ * a response is added to the hook's too, and after the body limit, so it may
+ * read the body.
+ */
+export type RouteAroundHook<TRouteConfigExtensions extends object = {}> = {
+  order?: number;
+  /**
+   * @param next Runs the rest and resolves to its response. Call it at most
+   * once; a hook that doesn't answers the request itself.
+   */
+  run(
+    context: Context,
+    routeConfig: RouteConfig<TRouteConfigExtensions> | undefined,
+    next: () => Promise<Response>,
+  ): Promise<Response>;
+};
+
+/**
  * Internal route registration unit.
  */
 export type RouteDefinition<
@@ -90,6 +110,12 @@ export type RouteDefinition<
    * Returning a `Response` short-circuits the route pipeline.
    */
   beforeValidationHooks?: RouteBeforeValidationHook<TRouteConfigExtensions>[];
+  /**
+   * Optional hooks around validation, procedures and the handler.
+   *
+   * Lower `order` values are further out.
+   */
+  aroundHooks?: RouteAroundHook<TRouteConfigExtensions>[];
   /**
    * Procedures applied to this route via `route().procedure(...)`.
    *

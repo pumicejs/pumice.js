@@ -29,6 +29,7 @@ import {
 import { isZodObjectSchema } from "../schema/guards.js";
 import { ApiError, getStatusMessage } from "../errors/api.js";
 import { enforceBodyLimit, resolveBodyLimit } from "../http/body-limit.js";
+import { requestIdLogSuffix } from "../http/request-id.js";
 import { callStackFilePaths } from "../utils/call-site.js";
 import { logInfo } from "../utils/log.js";
 import {
@@ -232,6 +233,10 @@ const PIPELINE_STAGES = {
     label: "MiddlewareError",
     message: "An error occurred in a middleware.",
   },
+  hook: {
+    label: "HookError",
+    message: "An error occurred in a plugin.",
+  },
 } as const;
 
 /**
@@ -261,7 +266,7 @@ async function respondToThrown(
         : error;
 
     console.error(
-      `[${label}] ${method} ${context.req.path} -> ${normalizedError.status} ${normalizedError.code ?? "INTERNAL_ERROR"}`,
+      `[${label}] ${method} ${context.req.path} -> ${normalizedError.status} ${normalizedError.code ?? "INTERNAL_ERROR"}${requestIdLogSuffix(context)}`,
       originalError,
     );
     return buildApiErrorResponse({
@@ -606,6 +611,10 @@ export class RouteManager {
       (a, b) => (a.order ?? 0) - (b.order ?? 0),
     );
 
+    const sortedAroundHooks = [...(definition.aroundHooks ?? [])].sort(
+      (a, b) => (a.order ?? 0) - (b.order ?? 0),
+    );
+
     const method = definition.method.toUpperCase();
 
     /** `c.error`: an error without a message gets the declared one. */
@@ -732,11 +741,39 @@ export class RouteManager {
       );
     };
 
+    /** `runPostHookPipeline` inside the plugins' `aroundHooks`. */
+    const runWrappedPipeline = async (
+      context: Context,
+      routeConfig: RouteConfig<TRouteConfigExtensions>,
+    ): Promise<Response> => {
+      if (sortedAroundHooks.length === 0) {
+        return runPostHookPipeline(context);
+      }
+      const dispatch = async (index: number): Promise<Response> => {
+        const hook = sortedAroundHooks[index];
+        return hook
+          ? hook.run(context, routeConfig, () => dispatch(index + 1))
+          : runPostHookPipeline(context);
+      };
+      try {
+        return await dispatch(0);
+      } catch (error) {
+        return respondToThrown(
+          error,
+          "hook",
+          context,
+          method,
+          routeThrows,
+          reportUndeclared,
+        );
+      }
+    };
+
     /**
      * Outer handler: runs sorted `beforeValidationHooks` (plugin-contributed
      * auth hook, route-level hooks, etc.) so plugin extensions like `c.auth`
      * are set before any middleware runs. Then middlewares wrap
-     * `runPostHookPipeline` (validation → procedures → handler) with
+     * `runWrappedPipeline` (validation → procedures → handler) with
      * Hono-style `(c, next)` semantics.
      *
      * This ordering matches the static type: `MiddlewareHandlerContext` claims
@@ -769,7 +806,7 @@ export class RouteManager {
       (context as unknown as { error: unknown }).error = createDeclaredError;
 
       if (middlewares.length === 0) {
-        return runPostHookPipeline(context);
+        return runWrappedPipeline(context, effectiveRouteConfig);
       }
 
       // Each middleware gets its own `next`, memoized: calling it twice, or
@@ -777,7 +814,7 @@ export class RouteManager {
       // runs the rest of the chain exactly once.
       const dispatch = async (index: number): Promise<Response> => {
         if (index >= middlewares.length) {
-          return runPostHookPipeline(context);
+          return runWrappedPipeline(context, effectiveRouteConfig);
         }
         const current = middlewares[index]!;
         let downstream: Promise<Response> | undefined;

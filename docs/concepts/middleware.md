@@ -109,11 +109,13 @@ Per request:
 2. **Plugin pre-validation hooks**, in their declared order
    (`AuthenticationPlugin` runs at `-1000`; `RatelimitPlugin` at `-500`).
 3. **Middleware chain**, outer-first → innermost-last.
-4. **Route validation** — `params`, `body`, `query`, `headers`, `files`
+4. **Plugin around hooks** — `IdempotencyPlugin` answers a repeated request
+   here, and steps 5 to 7 are skipped.
+5. **Route validation** — `params`, `body`, `query`, `headers`, `files`
    parsed against the declared schemas.
-5. **Procedures**, in attachment order.
-6. **Route handler**.
-7. **Middleware "after" code** — anything you wrote after `await next()`,
+6. **Procedures**, in attachment order.
+7. **Route handler**.
+8. **Middleware "after" code** — anything you wrote after `await next()`,
    in reverse order (innermost-first).
 
 Concretely, for a request to `/users/:id` with two middleware files

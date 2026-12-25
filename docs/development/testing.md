@@ -30,6 +30,8 @@
 | `limits` | the body limit |
 | `ratelimit`, `ratelimit-proxy` | every algorithm, scope, helper, header, `trustProxy`, `onLimitReached` |
 | `plugins` | authentication, CORS, logger, unique registration |
+| `request-id` | the ID on the context, responses, log lines and through CORS |
+| `idempotency` | repeats, conflicts, users, errors, uploads, binary bodies, a failing store |
 | `contract` | the manifests (and the committed fixtures, see [contract.md](contract.md)) |
 | `models` | models declared through the builder, refs in bodies and throws, `models` pruned per manifest |
 | `../routes/app` | discovery in a project whose path contains `routes` |

@@ -59,6 +59,10 @@ A PR that builds an entry moves it to "Done"; one that finds something new adds 
   unchecked, like a handler's; a returned `c.error(...)` (untyped code only) stops the request
   instead of letting it through. No new field in the manifests, so nothing to do in client and
   docs. Tests: `throws.test.ts`.
+- 2026-12-25, `feat/request-ids-idempotency`: `RequestIdPlugin` and `IdempotencyPlugin`. Hooks can
+  also wrap the inner pipeline (`aroundHooks`), added the way the other hooks are. Additive: route
+  config carries `idempotency`, which the client turns into an `idempotencyKey` option, so still
+  `/@client` 4 and `/@docs` 2. Tests: `request-id.test.ts`, `idempotency.test.ts`.
 - 2026-11-16, `feat/server-close`: `server.close()` (Filip: "add a close"; a method on the
   server, so `listen()` stays free to resolve to its address) and REVIEW §1.4 fixed. `listen()` resolves
   once the port is bound, to its `AddressInfo` (`port: 0` works), rejects on a bind error instead
@@ -150,7 +154,15 @@ Sniff magic bytes for the declared types. Adds a dependency or a small table, so
 ### Plugins hook in by monkeypatching (REVIEW §2.7) — low
 
 A hook registry in `RouteManager` that `server.routes.add()` also honours. **Trigger:** the next
-plugin that needs a hook.
+plugin that needs a hook. (`IdempotencyPlugin` was one, and used the existing seam to keep that
+change small: a third plugin now wraps `addFromCurrentFile`.)
+
+### A shared idempotency store — medium
+
+`IdempotencyPlugin` ships an in-memory store, which covers one process, and an interface for the
+rest. Next: a Redis store, tested against a real Redis. It waits because the Redis client is a
+dependency choice. The in-memory store also has no size cap, like the rate limiter's (§2.1).
+**Trigger:** the first deployment with several processes.
 
 ## API and internals
 
