@@ -23,11 +23,7 @@ import {
 export const server = new Server({ rootDir: import.meta.dirname })
   .models([
     { name: "User", schema: User, description: "Someone with an account." },
-    {
-      name: "PartialUser",
-      schema: PartialUser,
-      description: "A user as lists show them.",
-    },
+    { name: "PartialUser", schema: PartialUser },
     { name: "Board", schema: Board },
     {
       name: "Category",

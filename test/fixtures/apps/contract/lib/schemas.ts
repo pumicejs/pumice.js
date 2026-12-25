@@ -15,8 +15,11 @@ export const User = z.object({
 });
 
 // The same property schemas as User, so an object that has them is a
-// PartialUser (or extends one).
-export const PartialUser = User.pick({ id: true, name: true });
+// PartialUser (or extends one). Described here, not where it is declared, so the
+// manifests have a model made with `.describe()`.
+export const PartialUser = User.pick({ id: true, name: true }).describe(
+  "A user as lists show them.",
+);
 
 export const Board = z.object({
   id: z.number(),
