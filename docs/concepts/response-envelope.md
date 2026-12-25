@@ -204,7 +204,7 @@ return createApiJsonErrorResponse(403, {
   code: "FORBIDDEN",
   message: "Internal endpoint.",
 });
-// -> 403 { "code": "FORBIDDEN", "message": "Internal endpoint.", "data": null }
+// -> 403 { "code": "FORBIDDEN", "message": "Internal endpoint." }
 
 // body-only (no Response wrapper) — for when you want to set headers yourself
 const body: ApiJsonSuccessBody = buildApiJsonSuccessBody({ data: { ok: true } });

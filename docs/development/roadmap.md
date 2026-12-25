@@ -53,6 +53,12 @@ A PR that builds an entry moves it to "Done"; one that finds something new adds 
   error with bad data answers a 500 that isn't logged and carries zod's issues (P§2.5), and the
   playbook's `api-route-procedures` skill still says that procedures can't declare throws: change
   it there once this is released, then update it here. Tests: `throws.test.ts`.
+- 2026-12-25, `feat/middleware-throws`: middleware declares `.throws()` too, added to every route
+  in its folder and below, and gets a typed `c.error`. Merged outermost first, before the
+  procedures and the route, so the route's message wins. A `Response` a middleware returns stays
+  unchecked, like a handler's; a returned `c.error(...)` (untyped code only) stops the request
+  instead of letting it through. No new field in the manifests, so nothing to do in client and
+  docs. Tests: `throws.test.ts`.
 - 2026-11-16, `feat/server-close`: `server.close()` (Filip: "add a close"; a method on the
   server, so `listen()` stays free to resolve to its address) and REVIEW §1.4 fixed. `listen()` resolves
   once the port is bound, to its `AddressInfo` (`port: 0` works), rejects on a bind error instead
@@ -156,11 +162,6 @@ plugin that needs a hook.
 - **Intentional 5xx** (REVIEW §3): a thrown 503 with `Retry-After` should be possible;
   `c.response({ status: 503 })` sends `"code": "SUCCESS"`. **Trigger:** first app that needs a
   maintenance response.
-- **Middleware that declares `.throws()`**: like a procedure's, for every route in its folder.
-  Its errors reach the client as undeclared ones until then, and a `Response` it returns never
-  passes the contract, so decide first whether middleware gets a `c.error` too. The second step
-  after procedures (Filip, 2026-12-25). **Trigger:** the first app whose client branches on a
-  middleware's error.
 - **A `hint` in the error envelope** (playbook `guidelines/apis/design.md`): additive.
   **Trigger:** with the next envelope change.
 - **The docs plugin** drops routes whose `docs.group` isn't declared, and reports unknown tags

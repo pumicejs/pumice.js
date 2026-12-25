@@ -27,7 +27,8 @@ API without ceremony.
   loading) that merge params with routes and contribute typed values to
   `c.procedures`.
 - **Middleware** — directory-scoped `(c, next)` middleware via
-  `middleware.ts` / `*.mw.ts`. Respects routing groups.
+  `middleware.ts` / `*.mw.ts`. Respects routing groups and declares its
+  errors like a route.
 - **Plugins** — first-class extension model with typed context contributions,
   route config extensions, and context refinements. Ships with CORS, logger,
   authentication, and client-manifest generation.
@@ -357,16 +358,17 @@ import { server } from "../../server.js";
 
 server.middleware()
   .describe("Staff-only guard")
+  .throws({ 403: { STAFF_ONLY: { message: "Staff access required." } } })
   .handle(async (c, next) => {
     if (c.auth.data.user.role !== "admin") {
-      return c.json(
-        { code: "FORBIDDEN", message: "Staff access required." },
-        403,
-      );
+      throw c.error({ status: 403, code: "STAFF_ONLY" });
     }
     return next();
   });
 ```
+
+Every route in the folder gets the errors a middleware declares, in its
+contract and in the manifests, next to those of its procedures and its own.
 
 ### Execution order
 

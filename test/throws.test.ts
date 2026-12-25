@@ -121,6 +121,138 @@ describe("throws declared by a procedure", () => {
   });
 });
 
+describe("throws declared by a middleware", () => {
+  const reports = (method: "GET" | "POST", fail?: string) =>
+    call(server, "/staff/reports", {
+      method,
+      headers: fail === undefined ? {} : { "x-fail": fail },
+    });
+
+  it("are sent as declared, before and after next()", async () => {
+    const suspended = await reports("GET", "suspended");
+    expect(suspended.status).toBe(403);
+    expect(suspended.body).toEqual({
+      code: "SUSPENDED",
+      message: "Your account is suspended.",
+      data: { until: "2027-01-01" },
+    });
+
+    const closed = await reports("POST", "after-next");
+    expect(closed.status).toBe(451);
+    expect(closed.body.message).toBe("Reports are closed.");
+
+    expect((await reports("POST")).body.data).toEqual({ filed: true });
+  });
+
+  it("stop the request when they are returned instead of thrown", async () => {
+    const res = await reports("POST", "returned");
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe("STAFF_ONLY");
+  });
+
+  it("take the message of a route that rewords them", async () => {
+    const get = await reports("GET", "staff-only");
+    expect(get.body.message).toBe("Staff only.");
+    const post = await reports("POST", "staff-only");
+    expect(post.body.message).toBe("Only staff can file reports.");
+  });
+
+  it("are checked against their declared data", async () => {
+    const res = await reports("GET", "bad-data");
+    expect(res.status).toBe(500);
+    expect(res.body.message).toBe("Thrown error payload validation failed.");
+  });
+
+  it("make its other 4xx undeclared, but not the handler's", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const undeclared = await reports("GET", "undeclared");
+    expect(undeclared.status).toBe(410);
+    expect(undeclared.body).not.toHaveProperty("data");
+    expect(warn.mock.calls[0]?.[0]).toMatch(
+      /^\[UndeclaredError\] GET \/staff\/reports -> 410 GONE/,
+    );
+
+    const handler = await reports("GET");
+    expect(handler.status).toBe(418);
+    expect(handler.body.data).toEqual({ kept: true });
+  });
+
+  it("don't restrict a middleware that declares none", async () => {
+    const res = await call(server, "/plain/1", {
+      headers: { "x-fail": "open" },
+    });
+    expect(res.status).toBe(409);
+    expect(res.body.data).toEqual({ kept: true });
+  });
+
+  it("reach the manifest of every route below, with the procedures' and the route's", () => {
+    const route = server
+      .getClientManifest()
+      .routes.find(({ path }) => path === "/staff/reports");
+    const suspended = {
+      kind: "descriptor",
+      message: "Your account is suspended.",
+      data: expect.objectContaining({ required: ["until"] }),
+    };
+    expect(route?.methods.get?.schema?.throws).toEqual({
+      403: {
+        kind: "codeMap",
+        codes: {
+          STAFF_ONLY: { kind: "descriptor", message: "Staff only." },
+          SUSPENDED: suspended,
+        },
+      },
+      451: { kind: "descriptor", message: "Reports are closed." },
+    });
+    expect(route?.methods.post?.schema?.throws).toMatchObject({
+      402: { kind: "descriptor" },
+      403: {
+        kind: "codeMap",
+        codes: {
+          STAFF_ONLY: { message: "Only staff can file reports." },
+          SUSPENDED: suspended,
+          READ_ONLY: { message: "Read-only mode." },
+        },
+      },
+    });
+  });
+
+  it("type c.error in the middleware's handler", () => {
+    // `server.middleware()` works while files load; its type works anywhere.
+    const middleware = () => server.middleware();
+    // Compiled, never run: what the types take and refuse.
+    void (() => {
+      middleware()
+        .throws({
+          403: { SUSPENDED: { data: z.object({ until: z.string() }) } },
+        })
+        .describe("keeps the declared errors")
+        .handle((c, next) => {
+          c.error({
+            status: 403,
+            code: "SUSPENDED",
+            data: { until: "2027-01-01" },
+          });
+          // @ts-expect-error 404 isn't declared
+          c.error({ status: 404 });
+          // @ts-expect-error the declared data is missing
+          c.error({ status: 403, code: "SUSPENDED" });
+          return next();
+        });
+      middleware().handle((c, next) => {
+        c.error({ status: 409, code: "ANY_4XX", data: { any: "data" } });
+        // @ts-expect-error only a 4xx can be thrown
+        c.error({ status: 500 });
+        return next();
+      });
+      // @ts-expect-error an error is thrown, not returned
+      middleware().handle((c) => c.error({ status: 403 }));
+      // @ts-expect-error only a 4xx can be declared
+      middleware().throws({ 500: z.void() });
+    });
+  });
+});
+
 describe("a 4xx the contract doesn't list", () => {
   it("is sent as itself, without its data", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
