@@ -53,6 +53,10 @@ export type RouteBeforeValidationHook<
   TRouteConfigExtensions extends object = {},
 > = {
   order?: number;
+  /**
+   * @param routeConfig The route's effective config, one object for all of its
+   * requests: read it, don't change it.
+   */
   run(
     context: Context,
     routeConfig: RouteConfig<TRouteConfigExtensions> | undefined,
@@ -69,6 +73,8 @@ export type RouteBeforeValidationHook<
 export type RouteAroundHook<TRouteConfigExtensions extends object = {}> = {
   order?: number;
   /**
+   * @param routeConfig The route's effective config, one object for all of its
+   * requests: read it, don't change it.
    * @param next Runs the rest and resolves to its response. Call it at most
    * once; a hook that doesn't answers the request itself.
    */

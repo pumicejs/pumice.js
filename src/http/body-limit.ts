@@ -63,14 +63,30 @@ export async function enforceBodyLimit(
     return undefined;
   }
 
+  const createTooLargeResponse = () =>
+    createApiJsonErrorResponse(413, {
+      code: "PAYLOAD_TOO_LARGE",
+      message: `The request body is larger than ${limit} bytes.`,
+    });
+
+  // Without `request.body` where the rest of the request says enough: reading
+  // it makes the Node adapter build a full `Request`, about a quarter of the
+  // work of a small GET.
+  const request = context.req.raw;
+  if (request.method === "GET" || request.method === "HEAD") {
+    return undefined;
+  }
+  const contentLength = request.headers.get("content-length");
+  if (contentLength !== null && !request.headers.has("transfer-encoding")) {
+    return Number.parseInt(contentLength, 10) > limit
+      ? createTooLargeResponse()
+      : undefined;
+  }
+
   let fits = false;
   const response = await bodyLimit({
     maxSize: limit,
-    onError: () =>
-      createApiJsonErrorResponse(413, {
-        code: "PAYLOAD_TOO_LARGE",
-        message: `The request body is larger than ${limit} bytes.`,
-      }),
+    onError: createTooLargeResponse,
   })(context, async () => {
     fits = true;
   });

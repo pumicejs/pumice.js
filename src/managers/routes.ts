@@ -23,6 +23,7 @@ import {
   createExplicitRouteResponse,
   normalizeHandlerSuccessResult,
   normalizeHandlerThrownError,
+  normalizeHeaders,
   validateRouteRequest,
   validateRouteThrownError,
 } from "../schema/runtime.js";
@@ -38,6 +39,7 @@ import {
 import { requestIdLogSuffix } from "../http/request-id.js";
 import { callStackFilePaths } from "../utils/call-site.js";
 import { logInfo } from "../utils/log.js";
+import { memoizeByObject } from "../utils/memoize.js";
 import {
   appendClientManifestRoute,
   finalizeClientManifest,
@@ -352,6 +354,23 @@ async function runProcedure(
   }
 }
 
+/**
+ * `c.headers` of a route that declares none: every header as sent. Built when
+ * it's first read, because copying them all is wasted on most handlers.
+ */
+function exposeAllHeaders(context: Context): void {
+  const { headers } = context.req.raw;
+  let all: unknown;
+  Object.defineProperty(context, "headers", {
+    configurable: true,
+    enumerable: true,
+    get: () => (all ??= normalizeHeaders(headers)),
+    set: (value: unknown) => {
+      all = value;
+    },
+  });
+}
+
 export class RouteManager {
   public readonly cache = new Map<string, string>();
   public readonly routeDescriptions = new Map<string, string>();
@@ -652,8 +671,12 @@ export class RouteManager {
         requestValidation.data.body;
       (context as unknown as { query: unknown }).query =
         requestValidation.data.query;
-      (context as unknown as { headers: unknown }).headers =
-        requestValidation.data.headers;
+      if (definition.schema?.headers) {
+        (context as unknown as { headers: unknown }).headers =
+          requestValidation.data.headers;
+      } else {
+        exposeAllHeaders(context);
+      }
       (context as unknown as { params: unknown }).params =
         requestValidation.data.params;
       if (definition.schema?.file) {
@@ -799,6 +822,15 @@ export class RouteManager {
       }
     };
 
+    /** What applies under the server's defaults, until `server.config()` replaces them. */
+    const settingsUnder = memoizeByObject((defaults: RouteConfig<object>) => {
+      const config = mergeRouteConfig(
+        defaults as RouteConfig<TRouteConfigExtensions>,
+        definition.config as RouteConfig<TRouteConfigExtensions> | undefined,
+      );
+      return { config, bodyLimit: resolveBodyLimit(config, definition.schema) };
+    });
+
     /**
      * Outer handler: runs sorted `beforeValidationHooks` (plugin-contributed
      * auth hook, route-level hooks, etc.) so plugin extensions like `c.auth`
@@ -810,9 +842,8 @@ export class RouteManager {
      * plugin refinements apply, which is only truthful once hooks have run.
      */
     return async (context: Context): Promise<Response> => {
-      const effectiveRouteConfig = mergeRouteConfig(
-        this.defaultRouteConfig as RouteConfig<TRouteConfigExtensions>,
-        definition.config as RouteConfig<TRouteConfigExtensions> | undefined,
+      const { config: effectiveRouteConfig, bodyLimit } = settingsUnder(
+        this.defaultRouteConfig,
       );
 
       for (const hook of sortedHooks) {
@@ -824,10 +855,7 @@ export class RouteManager {
 
       // After the hooks, so a rejected (unauthenticated, rate-limited)
       // request is answered without reading its body at all.
-      const tooLarge = await enforceBodyLimit(
-        context,
-        resolveBodyLimit(effectiveRouteConfig, definition.schema),
-      );
+      const tooLarge = await enforceBodyLimit(context, bodyLimit);
       if (tooLarge) {
         return tooLarge;
       }

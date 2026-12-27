@@ -24,7 +24,9 @@ import {
   buildApiJsonSuccessBody,
   createApiJsonErrorResponse,
 } from "../http/json-envelope.js";
+import { memoizeByObject } from "../utils/memoize.js";
 import { isZodSchema } from "./guards.js";
+import { parseWithSchema } from "./parse.js";
 import { findThrowEntry } from "./throws.js";
 
 type RequestValidationSuccess = {
@@ -32,6 +34,7 @@ type RequestValidationSuccess = {
   data: {
     body: unknown;
     query: unknown;
+    /** Only for a route that declares headers. */
     headers: unknown;
     params: unknown;
     file?: UploadedFile;
@@ -155,11 +158,15 @@ export function createValidationErrorResponse(
 }
 
 function normalizeQuery(url: string): Record<string, string> {
+  if (!url.includes("?")) {
+    return {};
+  }
   const searchParams = new URL(url).searchParams;
   return Object.fromEntries(searchParams.entries());
 }
 
-function normalizeHeaders(headers: Headers): Record<string, string> {
+/** Every header as sent, by its lower-case name. */
+export function normalizeHeaders(headers: Headers): Record<string, string> {
   return Object.fromEntries(headers.entries());
 }
 
@@ -243,15 +250,12 @@ function detectScalarCoercionKind(
  * Maps top-level object keys to the coercion kind their schema demands —
  * shared by multipart bodies and query strings (both arrive as strings on
  * the wire, regardless of what the schema declares).
+ *
+ * Once per schema: converting it to JSON Schema for every request would be
+ * about a third of the work of a small one.
  */
-function getScalarCoercionKindsForObjectZodSchema(
-  schema: z.ZodTypeAny | undefined,
-): Map<string, "number" | "boolean"> {
+const scalarCoercionKindsOf = memoizeByObject((schema: z.ZodTypeAny) => {
   const kinds = new Map<string, "number" | "boolean">();
-  if (!schema) {
-    return kinds;
-  }
-
   const jsonSchema = toJSONSchema(schema, { unrepresentable: "any" }) as {
     type?: unknown;
     properties?: Record<string, unknown>;
@@ -269,7 +273,7 @@ function getScalarCoercionKindsForObjectZodSchema(
   }
 
   return kinds;
-}
+});
 
 function coerceScalarStringForStringMap(
   value: string,
@@ -321,7 +325,7 @@ function coerceStringMapForZodSchema(
   data: Record<string, unknown>,
   schema: z.ZodTypeAny,
 ): Record<string, unknown> {
-  const kindsByKey = getScalarCoercionKindsForObjectZodSchema(schema);
+  const kindsByKey = scalarCoercionKindsOf(schema);
   if (kindsByKey.size === 0) {
     return data;
   }
@@ -346,11 +350,11 @@ function normalizeParams(
   }
 
   const coercionKindsByKey =
-    getScalarCoercionKindsForObjectZodSchema(paramsSchema);
+    paramsSchema && scalarCoercionKindsOf(paramsSchema);
   const out: Record<string, string | number | boolean> = {};
   for (const [key, value] of Object.entries(params)) {
     const normalizedValue = String(value);
-    const kind = coercionKindsByKey.get(key);
+    const kind = coercionKindsByKey?.get(key);
     if (kind) {
       const coerced = coerceScalarStringForStringMap(normalizedValue, kind);
       out[key] =
@@ -671,7 +675,7 @@ async function validateThrownEntryPayload(
   error: NormalizedRouteError,
 ): Promise<ThrowValidationResult> {
   if (isZodSchema(throwSchema)) {
-    const dataResult = await throwSchema.safeParseAsync(error.data);
+    const dataResult = await parseWithSchema(throwSchema, error.data);
     if (!dataResult.success) {
       return {
         ok: false,
@@ -688,7 +692,7 @@ async function validateThrownEntryPayload(
 
   const dataSchema = throwSchema.data;
   if (dataSchema) {
-    const dataResult = await dataSchema.safeParseAsync(error.data);
+    const dataResult = await parseWithSchema(dataSchema, error.data);
     if (!dataResult.success) {
       return {
         ok: false,
@@ -712,7 +716,7 @@ async function validateThrownEntryPayload(
 
   const issuesSchema = throwSchema.issues;
   if (issuesSchema) {
-    const issuesResult = await issuesSchema.safeParseAsync(error.issues);
+    const issuesResult = await parseWithSchema(issuesSchema, error.issues);
     if (!issuesResult.success) {
       return {
         ok: false,
@@ -745,7 +749,7 @@ export async function validateRouteRequest(
 ): Promise<RequestValidationResult> {
   let parsedBody: unknown = undefined;
   let parsedQuery: unknown = normalizeQuery(context.req.url);
-  let parsedHeaders: unknown = normalizeHeaders(context.req.raw.headers);
+  let parsedHeaders: unknown = undefined;
   let parsedParams: unknown = normalizeParams(context, paramsSchema);
   let parsedFile: UploadedFile | undefined;
   let parsedFiles: UploadedFile[] | undefined;
@@ -773,7 +777,7 @@ export async function validateRouteRequest(
           extraction.body,
           schema.body,
         );
-        const bodyResult = await schema.body.safeParseAsync(bodyForParse);
+        const bodyResult = await parseWithSchema(schema.body, bodyForParse);
         if (!bodyResult.success) {
           validationErrors.body = bodyResult.error.issues;
         } else {
@@ -812,7 +816,7 @@ export async function validateRouteRequest(
     }
 
     if (!validationErrors.body) {
-      const bodyResult = await schema.body.safeParseAsync(parsedRequestBody);
+      const bodyResult = await parseWithSchema(schema.body, parsedRequestBody);
 
       if (!bodyResult.success) {
         const firstIssue = bodyResult.error.issues.at(0);
@@ -849,7 +853,7 @@ export async function validateRouteRequest(
       parsedQuery as Record<string, unknown>,
       schema.query,
     );
-    const queryResult = await schema.query.safeParseAsync(queryForParse);
+    const queryResult = await parseWithSchema(schema.query, queryForParse);
 
     if (!queryResult.success) {
       validationErrors.query = queryResult.error.issues;
@@ -859,7 +863,10 @@ export async function validateRouteRequest(
   }
 
   if (schema?.headers) {
-    const headersResult = await schema.headers.safeParseAsync(parsedHeaders);
+    const headersResult = await parseWithSchema(
+      schema.headers,
+      normalizeHeaders(context.req.raw.headers),
+    );
 
     if (!headersResult.success) {
       validationErrors.headers = headersResult.error.issues;
@@ -869,7 +876,7 @@ export async function validateRouteRequest(
   }
 
   if (paramsSchema) {
-    const paramsResult = await paramsSchema.safeParseAsync(parsedParams);
+    const paramsResult = await parseWithSchema(paramsSchema, parsedParams);
 
     if (!paramsResult.success) {
       validationErrors.params = paramsResult.error.issues;

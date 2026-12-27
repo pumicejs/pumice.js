@@ -1,16 +1,35 @@
-import { describe, expect, it } from "vitest";
+import { Hono, type Context } from "hono";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildApiJsonSuccessBody,
   createApiJsonErrorResponse,
   createApiJsonSuccessResponse,
   InMemoryRatelimitStore,
+  z,
 } from "pumice.js";
 import { filePathToUrlPath } from "../src/parser.js";
 import { mergeRouteConfig } from "../src/config/routes.js";
 import { RATELIMIT_ALGORITHMS } from "../src/plugins/ratelimit/algorithms.js";
 import { ApiError, getStatusMessage } from "../src/errors/api.js";
-import { resolveBodyLimit } from "../src/http/body-limit.js";
+import { enforceBodyLimit, resolveBodyLimit } from "../src/http/body-limit.js";
 import { createRouteBuilder } from "../src/builders/route.js";
+import { isCertainlySync, parseWithSchema } from "../src/schema/parse.js";
+import { validateRouteRequest } from "../src/schema/runtime.js";
+import { memoizeByObject } from "../src/utils/memoize.js";
+
+/** Runs `use` with the context Hono makes for `request` on `/:n`. */
+async function withContext<TResult>(
+  request: Request,
+  use: (context: Context) => Promise<TResult>,
+): Promise<TResult> {
+  let result: TResult | undefined;
+  const app = new Hono().all("/:n", async (context) => {
+    result = await use(context);
+    return context.body(null);
+  });
+  await app.request(request);
+  return result!;
+}
 
 describe("filePathToUrlPath", () => {
   it.each([
@@ -68,6 +87,180 @@ describe("resolveBodyLimit", () => {
       resolveBodyLimit({}, { files: { totalMaxSize: 2 * MiB, maxSize: 9 } }),
     ).toBe(2 * MiB + 64 * 1024);
     expect(resolveBodyLimit({}, { file: { maxSize: 10 } })).toBe(MiB);
+  });
+});
+
+describe("enforceBodyLimit", () => {
+  // On Node, reading `request.body` builds a full `Request` (body-limit.ts).
+  it.each<[string, RequestInit]>([
+    ["a GET", {}],
+    ["a HEAD", { method: "HEAD" }],
+    [
+      "a body with a Content-Length",
+      { method: "POST", body: "12345", headers: { "content-length": "5" } },
+    ],
+  ])("decides %s without reading request.body", async (_, init) => {
+    const request = new Request("http://test.local/1", init);
+    const body = vi.fn();
+    Object.defineProperty(request, "body", { get: body });
+    expect(
+      await withContext(request, (context) => enforceBodyLimit(context, 5)),
+    ).toBeUndefined();
+    expect(body).not.toHaveBeenCalled();
+  });
+
+  it("counts the bytes when Transfer-Encoding overrules the Content-Length", async () => {
+    const request = new Request("http://test.local/1", {
+      method: "POST",
+      body: "123456",
+      headers: { "content-length": "1", "transfer-encoding": "chunked" },
+    });
+    const response = await withContext(request, (context) =>
+      enforceBodyLimit(context, 5),
+    );
+    expect(response?.status).toBe(413);
+  });
+});
+
+describe("isCertainlySync", () => {
+  type Tree = { name: string; children: Tree[] };
+  const Tree: z.ZodType<Tree> = z.object({
+    name: z.string(),
+    get children() {
+      return z.array(Tree);
+    },
+  });
+  const AsyncTree = z.object({
+    get child() {
+      return AsyncTree.optional();
+    },
+    name: z.string().refine(async () => true),
+  });
+
+  it.each<[string, z.ZodType]>([
+    ["formats, bounds and trimming", z.email().trim().toLowerCase().max(80)],
+    ["numbers", z.coerce.number().int().min(1).multipleOf(5)],
+    ["dates and bigints", z.tuple([z.date().min(0), z.bigint().positive()])],
+    [
+      "nested objects",
+      z.strictObject({ a: z.object({ b: z.array(z.string()).min(1) }) }),
+    ],
+    [
+      "wrappers",
+      z.string().nullable().default("a").catch("b").readonly().optional(),
+    ],
+    [
+      "unions and intersections",
+      z.union([z.object({ a: z.enum(["x"]) }), z.literal(1)]).and(z.any()),
+    ],
+    [
+      "discriminated unions",
+      z.discriminatedUnion("t", [
+        z.object({ t: z.literal("a") }),
+        z.object({ t: z.literal("b"), n: z.int() }),
+      ]),
+    ],
+    ["collections", z.map(z.string(), z.set(z.record(z.string(), z.null())))],
+    ["a pipe between sync schemas", z.string().pipe(z.coerce.number())],
+    ["a schema that contains itself", Tree],
+  ])("is true for %s", (_, schema) => {
+    expect(isCertainlySync(schema)).toBe(true);
+  });
+
+  const refined = z.string().refine(() => true);
+  it.each<[string, z.ZodType]>([
+    ["refine", refined],
+    ["superRefine", z.string().superRefine(() => {})],
+    ["check", z.string().check(() => {})],
+    ["transform", z.string().transform((value) => value)],
+    ["preprocess", z.preprocess((value) => value, z.string())],
+    ["custom", z.custom<string>(() => true)],
+    ["instanceof", z.instanceof(Date)],
+    ["lazy", z.lazy(() => z.string())],
+    ["promise", z.promise(z.string())],
+    [
+      "codec",
+      z.codec(z.string(), z.number(), { decode: Number, encode: String }),
+    ],
+    ["property", z.string().check(z.property("length", z.number()))],
+    ["an object value", z.object({ a: z.object({ b: refined }) })],
+    ["a catchall", z.object({}).catchall(refined)],
+    ["an array item", z.array(refined)],
+    ["a tuple item", z.tuple([z.string(), refined])],
+    ["a tuple's rest", z.tuple([z.string()], refined)],
+    ["a record key", z.record(refined, z.string())],
+    ["a map value", z.map(z.string(), refined)],
+    ["a set item", z.set(refined)],
+    ["a union option", z.union([z.number(), refined])],
+    ["an intersection side", z.intersection(z.string(), refined)],
+    ["a wrapped schema", refined.nullable().default("a").optional()],
+    ["the end of a pipe", z.string().pipe(refined)],
+    ["a schema that contains itself", AsyncTree],
+  ])("is false for a function of the app's in: %s", (_, schema) => {
+    expect(isCertainlySync(schema)).toBe(false);
+  });
+});
+
+describe("parseWithSchema", () => {
+  it("parses in sync mode only when nothing can be async", async () => {
+    const sync = z.object({ a: z.string() });
+    const async = z.object({ a: z.string().refine(async (a) => a !== "no") });
+    const syncParse = vi.spyOn(sync, "safeParse");
+    const asyncParse = vi.spyOn(async, "safeParseAsync");
+
+    expect(await parseWithSchema(sync, { a: "x" })).toMatchObject({
+      success: true,
+      data: { a: "x" },
+    });
+    expect((await parseWithSchema(sync, {})).success).toBe(false);
+    expect((await parseWithSchema(async, { a: "yes" })).success).toBe(true);
+    expect((await parseWithSchema(async, { a: "no" })).success).toBe(false);
+    expect(syncParse).toHaveBeenCalledTimes(2);
+    expect(asyncParse).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("validateRouteRequest", () => {
+  it("converts a schema to JSON Schema once, not per request", async () => {
+    const params = z.object({ n: z.number() });
+    const query = z.object({ page: z.number().optional() });
+    const conversions = [params, query].map((schema) =>
+      vi.spyOn(schema._zod, "processJSONSchema"),
+    );
+    for (const [url, data] of [
+      ["http://test.local/1?page=2", { params: { n: 1 }, query: { page: 2 } }],
+      ["http://test.local/3", { params: { n: 3 }, query: {} }],
+    ] as const) {
+      expect(
+        await withContext(new Request(url), (context) =>
+          validateRouteRequest(context, { query }, params),
+        ),
+      ).toMatchObject({ ok: true, data });
+    }
+    for (const conversion of conversions) {
+      expect(conversion).toHaveBeenCalledTimes(1);
+    }
+  });
+});
+
+describe("memoizeByObject", () => {
+  it("computes once per object, falsy results included, and again after a throw", () => {
+    const compute = vi.fn((key: { value: number }) => {
+      if (key.value < 0) {
+        throw new Error("negative");
+      }
+      return key.value > 0;
+    });
+    const memoized = memoizeByObject(compute);
+    const zero = { value: 0 };
+    expect([memoized(zero), memoized(zero)]).toEqual([false, false]);
+    expect(memoized({ value: 0 })).toBe(false);
+    expect(compute).toHaveBeenCalledTimes(2);
+
+    const negative = { value: -1 };
+    expect(() => memoized(negative)).toThrow("negative");
+    expect(() => memoized(negative)).toThrow("negative");
+    expect(compute).toHaveBeenCalledTimes(4);
   });
 });
 
