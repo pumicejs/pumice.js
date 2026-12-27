@@ -42,7 +42,7 @@ free local one.
 | `docs` | the DocsPlugin's groups and tags: unknown references warned once, looping parents, dropped tags |
 | `request-id` | the ID on the context, responses, log lines and through CORS |
 | `idempotency` | repeats, conflicts, users, errors, uploads, binary bodies, a failing store |
-| `streams`, `streams-idempotent` | events, errors before and after the first, pings, `HEAD`, the client leaving, `close()`; declarations that stop the server from loading |
+| `streams`, `streams-idempotent` | events, errors before and after the first, pings, `HEAD`, the client leaving, `close()`, the async context; declarations that stop the server from loading |
 | `contract` | the manifests (and the committed fixtures, see [contract.md](contract.md)) |
 | `models` | models declared through the builder, refs in bodies and throws, `models` pruned per manifest |
 | `../routes/app` | discovery in a project whose path contains `routes`, with a test file next to a route |

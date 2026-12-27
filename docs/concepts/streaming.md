@@ -52,6 +52,10 @@ The handler can also return an async iterable instead of being a generator:
 .handle(async (c) => watchOrders(c.params.id, c.signal))
 ```
 
+The whole handler runs in the request's async context. A store that a middleware
+or a tracing library keeps in an `AsyncLocalStorage` is there after every
+`yield`, and in the `finally` blocks.
+
 ---
 
 ## When something fails
@@ -106,6 +110,9 @@ blocks run:
 
 A handler that ignores `c.signal` while it waits keeps running until the wait is
 over, although nobody is listening.
+
+Bun 1.3 doesn't tell the server that a client left, so there the handler runs to
+its end, or until the server closes.
 
 [`server.close()`](./server.md#close--stopping-gracefully) cuts open streams off
 instead of waiting for them. A request still waiting for its first event gets a
