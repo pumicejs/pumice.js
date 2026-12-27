@@ -25,11 +25,11 @@ free local one.
 | Fixture app | Covers |
 | --- | --- |
 | `routing` | URL mapping, static-before-dynamic, groups, index files, middleware order and scope, cross-imports |
-| `validation` | body/query/params/headers, coercion, envelopes, `throws`, 500 handling |
+| `validation` | body/query/params/headers, coercion, async schemas, envelopes, `throws`, 500 handling |
 | `procedures` | params merge, use-site config, `applyOnMethods`, procedure errors |
 | `throws`, `throws-conflict` | `.throws()` on a procedure and a middleware, undeclared errors, contradicting declarations |
 | `files` | single and multiple uploads, sizes, counts, types |
-| `limits` | the body limit |
+| `limits` | the body limit, in-process and on a real port |
 | `ratelimit`, `ratelimit-proxy` | every algorithm, scope, helper, header, `trustProxy`, `onLimitReached` |
 | `plugins` | authentication, CORS, logger, unique registration |
 | `request-id` | the ID on the context, responses, log lines and through CORS |

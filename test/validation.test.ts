@@ -82,6 +82,54 @@ describe("request validation", () => {
     expect(res.body.data).toEqual({ key: "abcd" });
   });
 
+  it("hands over every header when the route declares none", async () => {
+    const res = await call(server, "/all-headers", {
+      headers: { "X-Api-Key": "abcd", Accept: "text/plain" },
+    });
+    expect(res.body.data).toEqual({
+      headers: { "x-api-key": "abcd", accept: "text/plain" },
+      again: true,
+    });
+  });
+
+  it("awaits async refinements and transforms in a body", async () => {
+    const send = (name: string) =>
+      call(server, "/async-body", {
+        method: "POST",
+        json: { owner: { name }, tags: ["a", "b"] },
+      });
+    expect((await send("free")).body.data).toEqual({
+      owner: { name: "free" },
+      tags: ["A", "B"],
+    });
+
+    const refused = await send("taken");
+    expect(refused.status).toBe(400);
+    expect(refused.body.data.body).toMatchObject([
+      { path: ["owner", "name"], message: "Already taken" },
+    ]);
+  });
+
+  it("awaits async refinements in params, query and headers", async () => {
+    const send = (slug: string, q: string, tenant: string) =>
+      call(server, `/async-parts/${slug}?q=${q}`, {
+        headers: { "x-tenant": tenant },
+      });
+    expect((await send("a", "b", "c")).body.data).toEqual({
+      slug: "a",
+      q: "b",
+      tenant: "c",
+    });
+
+    const refused = await send("unknown", "unknown", "unknown");
+    expect(refused.status).toBe(400);
+    expect(Object.keys(refused.body.data).sort()).toEqual([
+      "headers",
+      "params",
+      "query",
+    ]);
+  });
+
   it.fails(
     "keeps every value of a repeated query key for an array schema (REVIEW §1.5)",
     async () => {

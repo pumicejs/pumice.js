@@ -77,6 +77,24 @@ A PR that builds an entry moves it to "Done"; one that finds something new adds 
   new connections, lets the answers under way finish with `Connection: close`, ends each
   keep-alive connection as its answer goes out (Node would hold it for its 5 s keep-alive
   timeout), and resolves when the last one has ended. Tests: `lifecycle.test.ts`, on a real port.
+- 2026-12-27, `perf/request-pipeline`: less work per request, with nothing new in the API.
+  - The conversion to JSON Schema that finds out which query and path strings to coerce runs once
+    per schema.
+  - The body limit goes by the method and `Content-Length` where it can, so the Node adapter
+    doesn't build a full `Request`. That also keeps a connection open after a 413 by
+    `Content-Length`; it was closed with the next request unanswered.
+  - The route config is merged once (P§2.10), and `c.headers` is built when it's first read.
+  - A schema that can't be async is parsed in zod's sync mode (`schema/parse.ts`). A `.refine()`
+    or `.transform()` anywhere in it rules that out, since its function may return a promise.
+
+  Requests per second on one core (M4, Node 25, handlers without I/O), before and after: a plain
+  GET 45k → 78k, path params 35k → 76k, a query 21k → 66k, a JSON body 28k → 58k, a thrown 404
+  30k → 52k, everything together (authentication, a rate limit, a middleware, a procedure, params
+  and a query) 17k → 48k.
+
+  Still open from P§2.10: the manifest merges the config by itself, so it disagrees with the
+  routes when `server.config()` runs after `load()`. Tests: `units.test.ts`, `limits.test.ts`,
+  `validation.test.ts`.
 
 ## Bugs
 
@@ -113,6 +131,9 @@ Serialize the merged params schema, as `mergeThrows` does for the errors. Contra
 
 ### Smaller ones (REVIEW §1.12) — low
 
+- A chunked body over the limit gets its 413, but when it's large the connection is closed after
+  it with the next request unanswered: Hono's `bodyLimit` stops reading and keeps the stream
+  locked, so the adapter can't take in the rest (test: `limits.test.ts`).
 - An empty body on a route with an optional body schema is "Malformed JSON" (test:
   `validation.test.ts`).
 - `use()` after `load()` is accepted and never applied (test: `discovery.test.ts`).

@@ -8,7 +8,7 @@
 | `src/structures/server.ts` | `Server`: owns the Hono app, the plugins and the `RouteManager`; `load()`, `fetch()`, `listen()`, `close()`, and the `route()` / `procedure()` / `middleware()` entry points. |
 | `src/builders/` | The fluent builders: `ServerBuilder`, the route chain (`route.ts`, mostly types), procedures, middleware. They collect a definition and hand it to the manager. |
 | `src/managers/routes.ts` | Discovery (walk, sort, import), registration (path, middlewares, manifest entry) and the per-request pipeline. Owns the declared models, so every route schema is serialized against them. |
-| `src/schema/` | `runtime.ts`: request validation, coercion, multipart extraction, error normalization, the check of a thrown error. `throws.ts`: the `throws` contract of a route, merged from its procedures' and its own. `guards.ts`: the duck-typed shape checks shared by runtime and manifest. `models.ts`: the model registry and how a schema is recognised as a model. `json-schema.ts`: Zod → JSON Schema for the manifests, with models as refs. |
+| `src/schema/` | `runtime.ts`: request validation, coercion, multipart extraction, error normalization, the check of a thrown error. `parse.ts`: parsing with a route's schema, in zod's faster sync mode when nothing in the schema can be async. `throws.ts`: the `throws` contract of a route, merged from its procedures' and its own. `guards.ts`: the duck-typed shape checks shared by runtime and manifest. `models.ts`: the model registry and how a schema is recognised as a model. `json-schema.ts`: Zod → JSON Schema for the manifests, with models as refs. |
 | `src/http/` | The JSON envelope (`json-envelope.ts`), the body limit (`body-limit.ts`), event streams (`event-stream.ts`: running a `.stream()` handler, its pings and errors, and the open streams `close()` ends) and the request ID on the context and in log lines (`request-id.ts`). |
 | `src/client-manifest.ts` | Turns registered routes and the declared models into the client manifest, and the types both manifests share. |
 | `src/config/routes.ts` | `mergeRouteConfig`: server defaults < route < method. |
@@ -16,22 +16,27 @@
 | `src/parser.ts` | File path → URL path. |
 | `src/plugins/` | Every optional feature: authentication, rate limiting, idempotency, request IDs, CORS, logging, client generation, docs. |
 | `src/types/` | Types only (`import type` from here), plus one tiny runtime helper in `authentication.ts`. |
-| `src/utils/` | Generic helpers with no framework knowledge: `types.ts` (type-level), `log.ts` (the one stdout writer), `call-site.ts` (files on the call stack), `client-ip.ts` (socket address and `trustProxy`). |
+| `src/utils/` | Generic helpers with no framework knowledge: `types.ts` (type-level), `log.ts` (the one stdout writer), `memoize.ts` (a result worked out once per object), `call-site.ts` (files on the call stack), `client-ip.ts` (socket address and `trustProxy`). |
 
 ## A request, start to finish
 
 1. **Hono app-level middleware** that plugins installed with `app.use("*")`: the request ID, CORS,
    the logger.
 2. **The route's handler** (one per method and path, built in `createValidatedHandler`):
-   1. The effective config: `mergeRouteConfig(server defaults, route + method config)`.
+   1. The effective config: `mergeRouteConfig(server defaults, route + method config)`, merged
+      once and again only after `server.config()` changed the defaults, so every request of the
+      route sees the same object.
    2. **Hooks** (`beforeValidationHooks`), sorted by `order`: authentication (-1000) sets
       `c.auth` and may answer 401; rate limiting (-500) may answer 429.
-   3. **The body limit** (`http/body-limit.ts`): 413 before anything reads the body.
+   3. **The body limit** (`http/body-limit.ts`): 413 before anything reads the body, by its
+      `Content-Length` or, without one, by counting. Nothing on this path reads `request.body`
+      unless it has to: on Node that builds a full `Request`, about a quarter of a small GET.
    4. **Directory middlewares**, outermost first, each with its own memoized `next()`.
    5. **Around hooks** (`aroundHooks`), each wrapping the rest of this list: idempotency answers a
       repeated request here.
    6. **Validation** (`schema/runtime.ts`): body or multipart, query, headers, params; 400 with
-      every issue at once.
+      every issue at once. What a schema needs worked out (which strings to coerce, whether it
+      can be async) is worked out on its first use and kept.
    7. **Procedures**, in attachment order, filling `c.procedures`.
    8. **The handler.** A plain value or `c.response(...)` becomes the success envelope; a
       `Response` passes through. On a `.stream()` route `respondWithEvents` waits for the first
