@@ -1,23 +1,25 @@
+/**
+ * The route builder behind `server.route()`.
+ *
+ * Its typed surface is the two stage interfaces: the selection stage (route
+ * params, config and procedures, then a method) and the method stage (the
+ * method's schema, config and description, then `.handle()`). Each call
+ * returns the next stage's type, so a chain only offers the calls that can
+ * work there, and one that can't (a body on a GET, `.file()` with `.files()`)
+ * is a compile error that says why.
+ *
+ * At runtime one `RouteChain` object plays every stage: it collects what the
+ * chain declares and hands each method to the registration callback at
+ * `.handle()`.
+ */
+import type { z } from "zod";
+import { mergeRouteConfig } from "../config/routes.js";
+import type { RouteConfig, WriteOnlyRouteConfigKeys } from "../types/config.js";
+import type { FileConfig, FilesConfig } from "../types/file.js";
 import type {
-  RouteHandler,
-  RouteMethod,
-  RouteRegistration,
-} from "../types/route.js";
-import type { RouteConfig } from "../types/config.js";
-import type {
-  ApplyContextRefinementRules,
   ContextRefinementRule,
+  ServerContextFields,
 } from "../types/plugin.js";
-import type {
-  RouteResponseSchema,
-  RouteResponseSchemaInput,
-  RouteParamsSchema,
-  RouteSchema,
-  RouteStreamSchema,
-  Simplify,
-  RouteThrowsSchemaMap,
-  RouteThrowsSchemaInput,
-} from "../types/schema.js";
 import type {
   AnyAppliedRouteProcedure,
   AnyRouteProcedureDefinition,
@@ -26,98 +28,189 @@ import type {
   InferMergedParamsValue,
   RouteProcedureApplyOptions,
 } from "../types/procedure.js";
-import type { FileConfig, FilesConfig } from "../types/file.js";
-import type { z } from "zod";
-import { mergeRouteConfig } from "../config/routes.js";
-import type { DeepMergeObjects } from "../utils/types.js";
+import type {
+  RouteDefinition,
+  RouteHandler,
+  RouteMethod,
+  RouteRegistration,
+} from "../types/route.js";
+import type {
+  HeadersAreAnObject,
+  ObjectInputSchema,
+  ParamsAreAnObject,
+  QueryIsAnObject,
+  RouteParamsSchema,
+  RouteResponseSchema,
+  RouteResponseSchemaInput,
+  RouteSchema,
+  RouteStreamSchema,
+  RouteThrowsSchemaInput,
+  RouteThrowsSchemaMap,
+} from "../types/schema.js";
+import type { DeepMergeObjects, Simplify } from "../utils/types.js";
 
-type RouteConfigCapabilities = object;
+/** What the compiler says about a body on a GET route. */
+type GetHasNoBody =
+  "A GET route has no body: read its input with .query(...), or use another method";
+/** What the compiler says about an upload on a GET route. */
+type GetTakesNoUploads =
+  "A GET route takes no uploads: use .post(), .put() or .patch()";
+/** What the compiler says about `.file()` and `.files()` on one route. */
+type FileOrFiles =
+  "A route takes one upload contract: keep .file(...) or .files(...)";
+/** What the compiler says about `.stream()` and `.response()` on one route. */
+type StreamOrResponse =
+  "A route streams events or sends one response: keep .stream(...) or .response(...)";
+/** What the compiler says about `.stream({})`. */
+type StreamHasNoEvents =
+  "A stream declares at least one event: name each one with the schema of its data";
 
+/** {@link StreamHasNoEvents} when `TEvents` names no event, else `never`. */
+type NoEventsIn<TEvents> = [keyof TEvents] extends [never]
+  ? StreamHasNoEvents
+  : never;
+
+/**
+ * The type of a builder method's argument: `TValue` when `TReason` is
+ * `never`, else the reason itself, so the call is an error at its argument
+ * that says why: "Argument of type 'ZodObject<…>' is not assignable to
+ * parameter of type '"A GET route has no body: …"'".
+ */
+type Unless<TReason extends string, TValue> = [TReason] extends [never]
+  ? TValue
+  : TReason;
+
+/**
+ * The type of `this` on a builder method whose argument is optional, so it
+ * can't carry the refusal: `unknown` (anything may call it) when `TReason` is
+ * `never`, else the reason, which the compiler prints when the call is made:
+ * "…is not assignable to method's 'this' of type '"A GET route takes no
+ * uploads: …"'".
+ */
+type Refused<TReason extends string> = [TReason] extends [never]
+  ? unknown
+  : TReason;
+
+/** `[TMethod] extends ["get"]`, without distributing over a union of methods. */
+type IsGet<TMethod extends RouteMethod> = [TMethod] extends ["get"]
+  ? true
+  : false;
+
+/**
+ * The argument type of a method's own `.config(config)`: the config, with each
+ * {@link WriteOnlyRouteConfigKeys} key it turns on (`true` or settings) on a
+ * GET or OPTIONS method replaced by the key's reason. `false`, and a `boolean`
+ * the compiler can't see the value of, pass.
+ */
+type CheckedMethodConfig<TConfig, TMethod extends RouteMethod> = [
+  TMethod,
+] extends ["get" | "options"]
+  ? {
+      [TKey in keyof TConfig]: TKey extends keyof WriteOnlyRouteConfigKeys
+        ? TConfig[TKey] extends true | object
+          ? WriteOnlyRouteConfigKeys[TKey]
+          : TConfig[TKey]
+        : TConfig[TKey];
+    }
+  : TConfig;
+
+/**
+ * `TCurrentSchema` with the keys of `TSchemaPatch` replaced by the patch's.
+ * `Extract` is the identity on every real schema; it tells the compiler the
+ * result is a `RouteSchema`, which it can't prove for a generic `Omit`
+ * under `exactOptionalPropertyTypes`.
+ */
 type MergeRouteSchemaPatch<
   TCurrentSchema extends RouteSchema,
   TSchemaPatch extends Partial<RouteSchema>,
-> = Simplify<Omit<TCurrentSchema, keyof TSchemaPatch> & TSchemaPatch>;
-
-type ResolveRouteContextForConfig<
-  TContextExtensions extends object,
-  TContextRefinementRules extends ContextRefinementRule,
-  TEffectiveConfig extends object,
-> = Simplify<
-  TContextExtensions &
-    ApplyContextRefinementRules<TContextRefinementRules, TEffectiveConfig>
+> = Extract<
+  Simplify<Omit<TCurrentSchema, keyof TSchemaPatch> & TSchemaPatch>,
+  RouteSchema
 >;
 
-type GetRouteSchemaDefinition = {
-  /**
-   * GET routes cannot define request body schemas.
-   */
-  body?: never;
-  /**
-   * GET routes cannot accept file uploads.
-   */
-  file?: never;
-  /**
-   * GET routes cannot accept file uploads.
-   */
-  files?: never;
-  /**
-   * Query string schema.
-   *
-   * Example:
-   * `query: z.object({ name: z.string(), page: z.coerce.number().default(1) })`
-   */
-  query?: RouteSchema["query"];
-  /**
-   * Request headers schema.
-   */
-  headers?: RouteSchema["headers"];
-  /**
-   * Success response schema declaration.
-   *
-   * Allowed shapes:
-   * - Single schema: `response: z.object({...})`
-   * - 2xx status map: `response: { 200: A, 201: B }`
-   */
-  response?: RouteSchema["response"];
-  /**
-   * Declares typed throwable error contracts (4xx only).
-   *
-   * Allowed shapes per status:
-   * - Direct schema: `404: z.object({...})`
-   * - Descriptor: `404: { data: z.object({...}), issues: z.array(...), message: "..." }`
-   * - Code map: `422: { INVALID_NAME: { data: ..., message: "..." } }`
-   */
-  throws?: RouteSchema["throws"];
-  /**
-   * The events the route streams, in place of `response`.
-   */
-  stream?: RouteSchema["stream"];
+/**
+ * The argument type of `.schema(patch)`: the patch, with each key that can't
+ * work turned into the reason. The same rules as the single-key methods, for
+ * the schema the patch merges into; a key set to `undefined` declares nothing,
+ * as at runtime.
+ */
+type CheckedSchemaPatch<
+  TCurrentSchema extends RouteSchema,
+  TSchemaPatch,
+  TMethod extends RouteMethod,
+> = {
+  [TKey in keyof TSchemaPatch]: TSchemaPatch[TKey] extends undefined
+    ? TSchemaPatch[TKey]
+    : TKey extends "body"
+      ? IsGet<TMethod> extends true
+        ? GetHasNoBody
+        : TSchemaPatch[TKey]
+      : TKey extends "file" | "files"
+        ? IsGet<TMethod> extends true
+          ? GetTakesNoUploads
+          : TKey extends "file"
+            ? "files" extends keyof TSchemaPatch
+              ? FileOrFiles
+              : TCurrentSchema extends { files: FilesConfig }
+                ? FileOrFiles
+                : TSchemaPatch[TKey]
+            : TCurrentSchema extends { file: FileConfig }
+              ? FileOrFiles
+              : TSchemaPatch[TKey]
+        : TKey extends "response"
+          ? "stream" extends keyof TSchemaPatch
+            ? StreamOrResponse
+            : TCurrentSchema extends { stream: RouteStreamSchema }
+              ? StreamOrResponse
+              : RouteResponseSchemaInput<TSchemaPatch[TKey]>
+          : TKey extends "stream"
+            ? TCurrentSchema extends { response: RouteResponseSchema }
+              ? StreamOrResponse
+              : [NoEventsIn<TSchemaPatch[TKey]>] extends [never]
+                ? TSchemaPatch[TKey]
+                : StreamHasNoEvents
+            : TKey extends "throws"
+              ? RouteThrowsSchemaInput<TSchemaPatch[TKey]>
+              : TKey extends "query" | "headers"
+                ? TSchemaPatch[TKey] extends z.ZodTypeAny
+                  ? ObjectInputSchema<
+                      TSchemaPatch[TKey],
+                      TKey extends "query"
+                        ? QueryIsAnObject
+                        : HeadersAreAnObject
+                    >
+                  : TSchemaPatch[TKey]
+                : TSchemaPatch[TKey];
 };
-
-type RouteSchemaDefinitionForMethod<TMethod extends RouteMethod> =
-  TMethod extends "get" ? GetRouteSchemaDefinition : RouteSchema;
 
 /**
  * Stage of the route builder after an HTTP method has been selected
  * (e.g. after `.get()`, `.post()`).
  *
  * From here, callers attach schemas (body / query / headers / response /
- * throws / file / files), per-method config, an optional human-readable
- * description, and finally call `.handle(handler)` to register the route.
+ * throws / stream / file / files), per-method config, an optional
+ * human-readable description, and finally call `.handle(handler)` to register
+ * the method.
  *
- * Re-entry into the previous stage happens automatically once `.handle()`
- * runs, so a single chain can declare multiple methods on the same path.
+ * `.handle()` returns the selection stage again, so a single chain can declare
+ * multiple methods on the same path.
  *
- * Method-specific constraints (enforced at type level via `this: never`):
- * - GET routes cannot declare `body`, `file`, or `files`.
+ * A call that can't work is a compile error that names the reason:
+ * - GET routes declare no `body`, `file` or `files`;
+ * - a route has `.file()` or `.files()`, and `.stream()` or `.response()`;
+ * - `.response()` takes 2xx statuses, `.throws()` 4xx;
+ * - `.query()` and `.headers()` take a schema an object can pass;
+ * - `.stream()` declares at least one event;
+ * - a GET or OPTIONS method's `.config()` turns on no key that only acts on
+ *   writes (`idempotency`).
  *
  * @typeParam TSchema Accumulated schema declared so far on this method.
  * @typeParam TMethod Selected HTTP method (`"get" | "post" | "put" | ...`).
  * @typeParam TParamsSchema Path-params schema declared at the route level via `.params(...)`.
  * @typeParam TContextExtensions Plugin-contributed context fields.
- * @typeParam TFeatures Plugin-contributed route-config keys.
+ * @typeParam TRouteConfigExtensions Plugin-contributed route-config keys.
  * @typeParam TContextRefinementRules Conditional context refinements based on effective config.
- * @typeParam TRouteConfig Route-level defaults declared via `.route().config(...)`.
+ * @typeParam TRouteConfig The server's default route config, deep-merged with the route-level `.route().config(...)` calls.
  * @typeParam TEffectiveConfig Method-level effective config after merging route defaults with `.config(...)` calls in this stage.
  * @typeParam TProcedures Tuple of procedures attached via `.procedure(...)` in the parent stage.
  */
@@ -126,7 +219,7 @@ export interface RouteBuilderMethodStage<
   TMethod extends RouteMethod = RouteMethod,
   TParamsSchema extends RouteParamsSchema | undefined = undefined,
   TContextExtensions extends object = {},
-  TFeatures extends RouteConfigCapabilities = {},
+  TRouteConfigExtensions extends object = {},
   TContextRefinementRules extends ContextRefinementRule = never,
   TRouteConfig extends object = {},
   TEffectiveConfig extends object = TRouteConfig,
@@ -139,33 +232,22 @@ export interface RouteBuilderMethodStage<
    * `.files()` is also declared) and validated against `schema`. The validated
    * value is surfaced on `c.body` with full type inference.
    *
-   * Equivalent to passing `body` to `.schema({ body: ... })`.
+   * Equivalent to passing `body` to `.schema({ body: ... })`. Not on a GET
+   * route.
    *
-   * **Constraint**: GET routes are blocked at type level via `this: never`.
-   *
-   * @example `.body(z.object({ name: z.string(), email: z.string().email() }))`
+   * @example `.body(z.object({ name: z.string(), email: z.email() }))`
    */
   body<TBodySchema extends z.ZodTypeAny>(
-    this: TMethod extends "get"
-      ? never
-      : RouteBuilderMethodStage<
-          TSchema,
-          TMethod,
-          TParamsSchema,
-          TContextExtensions,
-          TFeatures,
-          TContextRefinementRules,
-          TRouteConfig,
-          TEffectiveConfig,
-          TProcedures
-        >,
-    schema: TBodySchema,
+    schema: Unless<
+      IsGet<TMethod> extends true ? GetHasNoBody : never,
+      TBodySchema
+    >,
   ): RouteBuilderMethodStage<
     MergeRouteSchemaPatch<TSchema, { body: TBodySchema }>,
     TMethod,
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
     TRouteConfig,
     TEffectiveConfig,
@@ -182,24 +264,26 @@ export interface RouteBuilderMethodStage<
    *
    * Type-level: tightens `TEffectiveConfig` so plugin context refinements
    * (e.g. `c.auth.data` becoming non-optional) apply to this method's handler.
+   * On a GET or OPTIONS method, a key that only acts on writes
+   * (`idempotency: true`) is an error that says so.
    *
    * @example `.config({ authentication: { required: true }, ratelimit: { limit: 10, timeframe: 60_000 } })`
    */
-  config<TNextConfig extends RouteConfig<TFeatures>>(
-    config: TNextConfig,
+  config<TNextConfig extends RouteConfig<TRouteConfigExtensions>>(
+    config: CheckedMethodConfig<TNextConfig, TMethod>,
   ): RouteBuilderMethodStage<
     TSchema,
     TMethod,
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
     TRouteConfig,
     DeepMergeObjects<TEffectiveConfig, TNextConfig>,
     TProcedures
   >;
   /**
-   * Attaches a human-readable description to the route.
+   * Attaches a human-readable description to the method.
    *
    * Surfaced in registration logs and in the generated client manifest as
    * `methods[method].descriptor`. Has no runtime effect on routing.
@@ -213,16 +297,16 @@ export interface RouteBuilderMethodStage<
     TMethod,
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
     TRouteConfig,
     TEffectiveConfig,
     TProcedures
   >;
   /**
-   * Declares the request / response schema in one shot, deep-merging into any
-   * existing partial schema (keys you omit are kept — including `file` /
-   * `files` previously declared via `.file()` / `.files()`).
+   * Declares several parts of the schema in one call. The keys it names
+   * replace the ones declared before; the others are kept, so `.file()`
+   * followed by `.schema({ response })` still has `c.file`.
    *
    * Available keys:
    * - `body`, `query`, `headers` — request validation; values surface on `c.body` / `c.query` / `c.headers`
@@ -231,7 +315,9 @@ export interface RouteBuilderMethodStage<
    * - `throws` — typed error contracts per 4xx status; constrains `c.error` and validates thrown `ApiError`s
    * - `stream` — the events a streaming route sends, in place of `response`
    *
-   * GET-specific constraint: `body`, `file`, and `files` are typed as `never`.
+   * The keys follow the rules of their single methods: no `body`, `file` or
+   * `files` on a GET, 2xx statuses in `response` and 4xx in `throws`, one of
+   * `file` / `files` and of `stream` / `response`.
    *
    * @example
    * ```ts
@@ -245,14 +331,14 @@ export interface RouteBuilderMethodStage<
    * })
    * ```
    */
-  schema<TNextSchema extends RouteSchemaDefinitionForMethod<TMethod>>(
-    schema: TNextSchema & RouteSchemaDefinitionForMethod<TMethod>,
+  schema<TSchemaPatch extends RouteSchema>(
+    schema: TSchemaPatch & CheckedSchemaPatch<TSchema, TSchemaPatch, TMethod>,
   ): RouteBuilderMethodStage<
-    TNextSchema,
+    MergeRouteSchemaPatch<TSchema, TSchemaPatch>,
     TMethod,
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
     TRouteConfig,
     TEffectiveConfig,
@@ -268,13 +354,13 @@ export interface RouteBuilderMethodStage<
    * @example `.query(z.object({ page: z.coerce.number().default(1), search: z.string().optional() }))`
    */
   query<TQuerySchema extends z.ZodTypeAny>(
-    schema: TQuerySchema,
+    schema: ObjectInputSchema<TQuerySchema, QueryIsAnObject>,
   ): RouteBuilderMethodStage<
     MergeRouteSchemaPatch<TSchema, { query: TQuerySchema }>,
     TMethod,
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
     TRouteConfig,
     TEffectiveConfig,
@@ -290,13 +376,13 @@ export interface RouteBuilderMethodStage<
    * @example `.headers(z.object({ "x-api-key": z.string() }))`
    */
   headers<THeadersSchema extends z.ZodTypeAny>(
-    schema: THeadersSchema,
+    schema: ObjectInputSchema<THeadersSchema, HeadersAreAnObject>,
   ): RouteBuilderMethodStage<
     MergeRouteSchemaPatch<TSchema, { headers: THeadersSchema }>,
     TMethod,
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
     TRouteConfig,
     TEffectiveConfig,
@@ -310,9 +396,12 @@ export interface RouteBuilderMethodStage<
    * - A `{ status: schema }` map keyed by explicit 2xx codes.
    *
    * Constrains the type of `c.json(...)`, the explicit `c.response({ status, data })`
-   * factory, and the implicit handler return value. Returning a payload that
-   * doesn't satisfy the schema is a type error (and a runtime error if the
-   * schema parses fail).
+   * factory, and the implicit handler return value, which is sent as a 200:
+   * with a map, a handler returns the 200's payload as is and sends any other
+   * status with `c.response(...)`. Responses aren't validated at runtime: the
+   * schema types the handler and describes the route in the manifests.
+   *
+   * Not with `.stream(...)`: a route sends events or one response.
    *
    * @example
    * ```ts
@@ -321,13 +410,16 @@ export interface RouteBuilderMethodStage<
    * ```
    */
   response<TResponseSchema extends RouteResponseSchema>(
-    schema: TResponseSchema & RouteResponseSchemaInput<TResponseSchema>,
+    schema: Unless<
+      TSchema extends { stream: RouteStreamSchema } ? StreamOrResponse : never,
+      TResponseSchema & RouteResponseSchemaInput<TResponseSchema>
+    >,
   ): RouteBuilderMethodStage<
     MergeRouteSchemaPatch<TSchema, { response: TResponseSchema }>,
     TMethod,
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
     TRouteConfig,
     TEffectiveConfig,
@@ -367,7 +459,7 @@ export interface RouteBuilderMethodStage<
     TMethod,
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
     TRouteConfig,
     TEffectiveConfig,
@@ -401,13 +493,19 @@ export interface RouteBuilderMethodStage<
    * ```
    */
   stream<TStreamSchema extends RouteStreamSchema>(
-    events: TStreamSchema,
+    events: Unless<
+      | (TSchema extends { response: RouteResponseSchema }
+          ? StreamOrResponse
+          : never)
+      | NoEventsIn<TStreamSchema>,
+      TStreamSchema
+    >,
   ): RouteBuilderMethodStage<
     MergeRouteSchemaPatch<TSchema, { stream: TStreamSchema }>,
     TMethod,
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
     TRouteConfig,
     TEffectiveConfig,
@@ -422,9 +520,7 @@ export interface RouteBuilderMethodStage<
    * Remaining non-file form fields are still validated against the declared
    * `body` schema, if any.
    *
-   * Cannot coexist with `.files(...)` — runtime throws if both are declared.
-   *
-   * **Constraint**: GET routes are blocked at type level via `this: never`.
+   * Not on a GET route, and not with `.files(...)`.
    *
    * @example
    * ```ts
@@ -435,26 +531,20 @@ export interface RouteBuilderMethodStage<
    * ```
    */
   file<TFileConfig extends FileConfig = FileConfig>(
-    this: TMethod extends "get"
-      ? never
-      : RouteBuilderMethodStage<
-          TSchema,
-          TMethod,
-          TParamsSchema,
-          TContextExtensions,
-          TFeatures,
-          TContextRefinementRules,
-          TRouteConfig,
-          TEffectiveConfig,
-          TProcedures
-        >,
+    this: Refused<
+      IsGet<TMethod> extends true
+        ? GetTakesNoUploads
+        : TSchema extends { files: FilesConfig }
+          ? FileOrFiles
+          : never
+    >,
     config?: TFileConfig,
   ): RouteBuilderMethodStage<
     MergeRouteSchemaPatch<TSchema, { file: TFileConfig }>,
     TMethod,
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
     TRouteConfig,
     TEffectiveConfig,
@@ -468,9 +558,7 @@ export interface RouteBuilderMethodStage<
    * (always an array). Remaining non-file form fields are still validated
    * against the declared `body` schema, if any.
    *
-   * Cannot coexist with `.file(...)` — runtime throws if both are declared.
-   *
-   * **Constraint**: GET routes are blocked at type level via `this: never`.
+   * Not on a GET route, and not with `.file(...)`.
    *
    * @example
    * ```ts
@@ -480,26 +568,20 @@ export interface RouteBuilderMethodStage<
    * ```
    */
   files<TFilesConfig extends FilesConfig = FilesConfig>(
-    this: TMethod extends "get"
-      ? never
-      : RouteBuilderMethodStage<
-          TSchema,
-          TMethod,
-          TParamsSchema,
-          TContextExtensions,
-          TFeatures,
-          TContextRefinementRules,
-          TRouteConfig,
-          TEffectiveConfig,
-          TProcedures
-        >,
+    this: Refused<
+      IsGet<TMethod> extends true
+        ? GetTakesNoUploads
+        : TSchema extends { file: FileConfig }
+          ? FileOrFiles
+          : never
+    >,
     config?: TFilesConfig,
   ): RouteBuilderMethodStage<
     MergeRouteSchemaPatch<TSchema, { files: TFilesConfig }>,
     TMethod,
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
     TRouteConfig,
     TEffectiveConfig,
@@ -518,7 +600,7 @@ export interface RouteBuilderMethodStage<
    * - `c.file` / `c.files` — populated only when `.file(...)` / `.files(...)` is declared.
    * - `c.procedures` — contributions from every procedure attached via
    *   `.procedure(...)` whose `applyOnMethods` includes this method.
-   * - `c.json(payload, status?, headers?)` — JSON response (auto-wrapped in 2xx envelope).
+   * - `c.json(payload, status?, headers?)` — JSON response (a 2xx is wrapped in the success envelope).
    * - `c.response({ status, data, code?, message?, issues? })` — explicit typed response.
    * - `c.error({ status, code?, data?, message?, issues? })` — typed `ApiError` factory; throw the result.
    * - `c.returns(payload)` — type-only assertion that the implicit return matches the declared schema.
@@ -526,7 +608,8 @@ export interface RouteBuilderMethodStage<
    * - Plus any plugin-contributed fields (e.g. `c.auth`, `c.ratelimiting`).
    *
    * Handler return value:
-   * - An object satisfying the response schema (auto-wrapped in 2xx envelope).
+   * - A value sent as a 200 in the success envelope: with `.response(...)`,
+   *   its schema's payload, or the 200's when it's a map of statuses.
    * - The result of `c.response(...)` for an explicit status / metadata.
    * - A raw `Response` to bypass the framework envelope entirely.
    * - On a `.stream(...)` route, an async iterable of its events instead of these.
@@ -546,10 +629,12 @@ export interface RouteBuilderMethodStage<
     handler: RouteHandler<
       TSchema,
       TParamsSchema,
-      ResolveRouteContextForConfig<
-        TContextExtensions,
-        TContextRefinementRules,
-        TEffectiveConfig
+      Simplify<
+        ServerContextFields<
+          TContextExtensions,
+          TContextRefinementRules,
+          TEffectiveConfig
+        >
       >,
       InferMergedParamsValue<TProcedures, TParamsSchema>,
       InferAppliedProcedureContributions<TProcedures, TMethod>
@@ -557,7 +642,7 @@ export interface RouteBuilderMethodStage<
   ): RouteBuilderMethodSelectionStage<
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
     TRouteConfig,
     TProcedures
@@ -582,13 +667,20 @@ export interface RouteBuilderMethodStage<
  *
  * After `.handle(...)` registers a method, the chain returns here and you can
  * declare another method on the same path.
+ *
+ * @typeParam TParamsSchema Path-params schema declared via `.params(...)`.
+ * @typeParam TContextExtensions Plugin-contributed context fields.
+ * @typeParam TRouteConfigExtensions Plugin-contributed route-config keys.
+ * @typeParam TContextRefinementRules Conditional context refinements based on effective config.
+ * @typeParam TRouteConfig The server's default route config, deep-merged with the route-level `.config(...)` calls.
+ * @typeParam TProcedures Tuple of procedures attached via `.procedure(...)`, in order.
  */
 export interface RouteBuilderMethodSelectionStage<
   TParamsSchema extends RouteParamsSchema | undefined = undefined,
   TContextExtensions extends object = {},
-  TFeatures extends RouteConfigCapabilities = {},
+  TRouteConfigExtensions extends object = {},
   TContextRefinementRules extends ContextRefinementRule = never,
-  TDefaultConfig extends object = {},
+  TRouteConfig extends object = {},
   TProcedures extends readonly AnyAppliedRouteProcedure[] = [],
 > {
   /**
@@ -612,13 +704,13 @@ export interface RouteBuilderMethodSelectionStage<
    * ```
    */
   params<TNextParamsSchema extends RouteParamsSchema>(
-    schema: TNextParamsSchema,
+    schema: ObjectInputSchema<TNextParamsSchema, ParamsAreAnObject>,
   ): RouteBuilderMethodSelectionStage<
     TNextParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
-    TDefaultConfig,
+    TRouteConfig,
     TProcedures
   >;
   /**
@@ -628,20 +720,19 @@ export interface RouteBuilderMethodSelectionStage<
    * Precedence: server defaults < route-level (this) < method-level. Multiple
    * route-level calls deep-merge.
    *
-   * Must be called before selecting an HTTP method to count as a route-level
-   * default; if called after a method is selected, it acts as method-level
-   * config (handled by the overload on the {@link RouteBuilder} class).
+   * After a method is selected, `.config(...)` is the method stage's: it
+   * applies to that method only.
    *
    * @example `.config({ authentication: { required: true } })`
    */
-  config<TNextConfig extends RouteConfig<TFeatures>>(
+  config<TNextConfig extends RouteConfig<TRouteConfigExtensions>>(
     config: TNextConfig,
   ): RouteBuilderMethodSelectionStage<
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
-    DeepMergeObjects<TDefaultConfig, TNextConfig>,
+    DeepMergeObjects<TRouteConfig, TNextConfig>,
     TProcedures
   >;
   /**
@@ -676,9 +767,9 @@ export interface RouteBuilderMethodSelectionStage<
   ): RouteBuilderMethodSelectionStage<
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
-    TDefaultConfig,
+    TRouteConfig,
     readonly [...TProcedures, AppliedRouteProcedure<TProcedure, TMethods>]
   >;
   /**
@@ -694,10 +785,10 @@ export interface RouteBuilderMethodSelectionStage<
     "any",
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
-    TDefaultConfig,
-    TDefaultConfig,
+    TRouteConfig,
+    TRouteConfig,
     TProcedures
   >;
   /**
@@ -714,10 +805,10 @@ export interface RouteBuilderMethodSelectionStage<
     "get",
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
-    TDefaultConfig,
-    TDefaultConfig,
+    TRouteConfig,
+    TRouteConfig,
     TProcedures
   >;
   /**
@@ -740,10 +831,10 @@ export interface RouteBuilderMethodSelectionStage<
     "post",
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
-    TDefaultConfig,
-    TDefaultConfig,
+    TRouteConfig,
+    TRouteConfig,
     TProcedures
   >;
   /**
@@ -765,10 +856,10 @@ export interface RouteBuilderMethodSelectionStage<
     "put",
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
-    TDefaultConfig,
-    TDefaultConfig,
+    TRouteConfig,
+    TRouteConfig,
     TProcedures
   >;
   /**
@@ -790,10 +881,10 @@ export interface RouteBuilderMethodSelectionStage<
     "patch",
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
-    TDefaultConfig,
-    TDefaultConfig,
+    TRouteConfig,
+    TRouteConfig,
     TProcedures
   >;
   /**
@@ -806,6 +897,7 @@ export interface RouteBuilderMethodSelectionStage<
    * ```ts
    * server.route()
    *   .delete()
+   *   .response({ 204: z.void() })
    *   .handle(async (c) => { await users.remove(c.params.id); return c.response({ status: 204, data: undefined }); });
    * ```
    */
@@ -814,10 +906,10 @@ export interface RouteBuilderMethodSelectionStage<
     "delete",
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
-    TDefaultConfig,
-    TDefaultConfig,
+    TRouteConfig,
+    TRouteConfig,
     TProcedures
   >;
   /**
@@ -838,969 +930,268 @@ export interface RouteBuilderMethodSelectionStage<
     "options",
     TParamsSchema,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
-    TDefaultConfig,
-    TDefaultConfig,
+    TRouteConfig,
+    TRouteConfig,
     TProcedures
   >;
 }
 
+/** Any method's handler, as registered: its types live on the stages. */
+type RegisteredRouteHandler<TContextExtensions extends object> = RouteHandler<
+  RouteSchema,
+  RouteParamsSchema | undefined,
+  TContextExtensions
+>;
+
 /**
- * Concrete implementation backing both {@link RouteBuilderMethodSelectionStage}
- * and {@link RouteBuilderMethodStage}.
+ * The route builder at runtime: one object for every stage of a chain.
  *
- * The class itself uses a small state machine: `pendingMethod` is set when an
- * HTTP method selector (`.get()`, `.post()`, ...) runs and is cleared by
- * `.handle(...)`. While set, the builder is in the "method stage"; while
- * cleared, it is in the "selection stage". The fluent interfaces narrow
- * which methods are visible to callers in each phase.
- *
- * Most callers should not interact with this class directly — use
- * `server.route()` (which returns the typed selection-stage interface) and
- * let TypeScript infer the rest of the chain.
+ * `method` is the method being declared: set by `.get()` and the other
+ * selectors, cleared by `.handle()`, which registers it with the schema
+ * `declared` for it. The checks here repeat what the stage types refuse, for
+ * callers without them (plain JavaScript, casts).
  */
-export class RouteBuilder<
-  TParamsSchema extends RouteParamsSchema | undefined = undefined,
-  TContextExtensions extends object = {},
-  TFeatures extends RouteConfigCapabilities = {},
-  TContextRefinementRules extends ContextRefinementRule = never,
-  TDefaultConfig extends object = {},
+class RouteChain<
+  TContextExtensions extends object,
+  TRouteConfigExtensions extends object,
 > {
-  private pendingMethod: RouteMethod | null = null;
-  private pendingDescription: string | null = null;
-  private pendingSchema: RouteSchema | null = null;
-  private pendingConfig: RouteConfig<TFeatures> | null = null;
-  private defaultConfig: RouteConfig<TFeatures> = {};
-  private defaultParamsSchema: RouteParamsSchema | undefined = undefined;
-  private readonly appliedProcedures: AnyAppliedRouteProcedure[] = [];
+  private method: RouteMethod | undefined;
+  private description: string | undefined;
+  private declared: RouteSchema = {};
+  private methodConfig: RouteConfig<TRouteConfigExtensions> = {};
+  private routeConfig: RouteConfig<TRouteConfigExtensions> = {};
+  private routeParams: RouteParamsSchema | undefined;
+  private readonly procedures: AnyAppliedRouteProcedure[] = [];
 
   public constructor(
-    private readonly register: RouteRegistration<TContextExtensions, TFeatures>,
+    private readonly register: RouteRegistration<
+      TContextExtensions,
+      TRouteConfigExtensions
+    >,
   ) {}
 
-  public procedure<
-    TProcedure extends AnyRouteProcedureDefinition,
-    TMethods extends readonly RouteMethod[] | undefined = undefined,
-  >(
-    procedure: TProcedure,
-    options?: RouteProcedureApplyOptions<TMethods>,
-  ): RouteBuilderMethodSelectionStage<
-    TParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig,
-    // Class cannot carry accumulated TProcedures in its own generics; the
-    // interface overload drives the caller-visible tuple via `as unknown as`.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    any
-  > {
-    if (this.pendingMethod) {
-      throw new Error(
-        "Invalid route chain: call .procedure(...) before selecting an HTTP method.",
-      );
-    }
+  public params(schema: RouteParamsSchema): this {
+    this.assertNoMethod("params");
+    this.routeParams = schema;
+    return this;
+  }
 
-    this.appliedProcedures.push({
+  public procedure(
+    procedure: AnyRouteProcedureDefinition,
+    options?: RouteProcedureApplyOptions<readonly RouteMethod[] | undefined>,
+  ): this {
+    this.assertNoMethod("procedure");
+    this.procedures.push({
       procedure,
       applyOnMethods: options?.applyOnMethods,
     });
-
-    return this as unknown as RouteBuilderMethodSelectionStage<
-      TParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      any
-    >;
+    return this;
   }
 
-  public config<TNextConfig extends RouteConfig<TFeatures>>(
-    config: TNextConfig,
-  ): RouteBuilderMethodSelectionStage<
-    TParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    DeepMergeObjects<TDefaultConfig, TNextConfig>
-  >;
-  public config<
-    TSchema extends RouteSchema,
-    TMethod extends RouteMethod,
-    TMethodParamsSchema extends RouteParamsSchema | undefined,
-    TRouteConfig extends object,
-    TEffectiveConfig extends object,
-    TNextConfig extends RouteConfig<TFeatures>,
-  >(
-    this: RouteBuilder<
-      TParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TRouteConfig
-    > &
-      RouteBuilderMethodStage<
-        TSchema,
-        TMethod,
-        TMethodParamsSchema,
-        TContextExtensions,
-        TFeatures,
-        TContextRefinementRules,
-        TRouteConfig,
-        TEffectiveConfig
-      >,
-    config: TNextConfig,
-  ): RouteBuilderMethodStage<
-    TSchema,
-    TMethod,
-    TMethodParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TRouteConfig,
-    DeepMergeObjects<TEffectiveConfig, TNextConfig>
-  >;
-  public config<TNextConfig extends RouteConfig<TFeatures>>(
-    config: TNextConfig,
-  ): unknown {
-    if (this.pendingMethod) {
-      this.pendingConfig = mergeRouteConfig(this.pendingConfig ?? {}, config);
-      return this;
+  /** Route-level before a method is selected, method-level after. */
+  public config(config: RouteConfig<TRouteConfigExtensions>): this {
+    if (this.method) {
+      this.methodConfig = mergeRouteConfig(this.methodConfig, config);
+    } else {
+      this.routeConfig = mergeRouteConfig(this.routeConfig, config);
     }
-
-    this.defaultConfig = mergeRouteConfig(this.defaultConfig, config);
-    return this as unknown as RouteBuilderMethodSelectionStage<
-      TParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      DeepMergeObjects<TDefaultConfig, TNextConfig>
-    >;
+    return this;
   }
 
-  public params<TNextParamsSchema extends RouteParamsSchema>(
-    schema: TNextParamsSchema,
-  ): RouteBuilderMethodSelectionStage<
-    TNextParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig
-  > {
-    if (this.pendingMethod) {
-      throw new Error(
-        "Invalid route chain: call .params(...) before selecting an HTTP method.",
-      );
-    }
-
-    this.defaultParamsSchema = schema;
-    return this as unknown as RouteBuilderMethodSelectionStage<
-      TNextParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig
-    >;
-  }
-
-  public any(): RouteBuilderMethodStage<
-    {},
-    "any",
-    TParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig,
-    TDefaultConfig
-  > {
+  public any(): this {
     return this.selectMethod("any");
   }
 
-  public get(): RouteBuilderMethodStage<
-    {},
-    "get",
-    TParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig,
-    TDefaultConfig
-  > {
+  public get(): this {
     return this.selectMethod("get");
   }
 
-  public post(): RouteBuilderMethodStage<
-    {},
-    "post",
-    TParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig,
-    TDefaultConfig
-  > {
+  public post(): this {
     return this.selectMethod("post");
   }
 
-  public put(): RouteBuilderMethodStage<
-    {},
-    "put",
-    TParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig,
-    TDefaultConfig
-  > {
+  public put(): this {
     return this.selectMethod("put");
   }
 
-  public patch(): RouteBuilderMethodStage<
-    {},
-    "patch",
-    TParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig,
-    TDefaultConfig
-  > {
+  public patch(): this {
     return this.selectMethod("patch");
   }
 
-  public delete(): RouteBuilderMethodStage<
-    {},
-    "delete",
-    TParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig,
-    TDefaultConfig
-  > {
+  public delete(): this {
     return this.selectMethod("delete");
   }
 
-  public options(): RouteBuilderMethodStage<
-    {},
-    "options",
-    TParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig,
-    TDefaultConfig
-  > {
+  public options(): this {
     return this.selectMethod("options");
   }
 
-  public schema<
-    TCurrentSchema extends RouteSchema,
-    TMethod extends RouteMethod,
-    TMethodParamsSchema extends RouteParamsSchema | undefined,
-    TNextSchema extends RouteSchemaDefinitionForMethod<TMethod>,
-    TEffectiveConfig extends object,
-  >(
-    this: RouteBuilder<
-      TParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig
-    > &
-      RouteBuilderMethodStage<
-        TCurrentSchema,
-        TMethod,
-        TMethodParamsSchema,
-        TContextExtensions,
-        TFeatures,
-        TContextRefinementRules,
-        TDefaultConfig,
-        TEffectiveConfig
-      >,
-    schema: TNextSchema & RouteSchemaDefinitionForMethod<TMethod>,
-  ): RouteBuilderMethodStage<
-    TNextSchema,
-    TMethod,
-    TMethodParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig,
-    TEffectiveConfig
-  > {
-    this.assertPendingMethod("schema");
-    if (
-      this.pendingMethod === "get" &&
-      "body" in schema &&
-      schema.body !== undefined
-    ) {
-      throw new Error("GET routes cannot define a request body schema.");
-    }
-    if (
-      this.pendingMethod === "get" &&
-      (("file" in schema && schema.file !== undefined) ||
-        ("files" in schema && schema.files !== undefined))
-    ) {
-      throw new Error("GET routes cannot accept file uploads.");
-    }
-    if (
-      "file" in schema &&
-      schema.file !== undefined &&
-      "files" in schema &&
-      schema.files !== undefined
-    ) {
-      throw new Error(
-        "Cannot declare both file and files on the same route — choose one.",
-      );
-    }
-    // Merge so `.file()` / `.body()` / etc. are not wiped when followed by `.schema({ ... })`.
-    this.pendingSchema = { ...(this.pendingSchema ?? {}), ...schema };
-    return this as unknown as RouteBuilderMethodStage<
-      TNextSchema,
-      TMethod,
-      TMethodParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig,
-      TEffectiveConfig
-    >;
+  public describe(description: string): this {
+    this.assertMethod("describe");
+    this.description = description;
+    return this;
   }
 
-  public body<
-    TCurrentSchema extends RouteSchema,
-    TMethod extends RouteMethod,
-    TMethodParamsSchema extends RouteParamsSchema | undefined,
-    TBodySchema extends z.ZodTypeAny,
-    TEffectiveConfig extends object,
-  >(
-    this: TMethod extends "get"
-      ? never
-      : RouteBuilder<
-          TParamsSchema,
-          TContextExtensions,
-          TFeatures,
-          TContextRefinementRules,
-          TDefaultConfig
-        > &
-          RouteBuilderMethodStage<
-            TCurrentSchema,
-            TMethod,
-            TMethodParamsSchema,
-            TContextExtensions,
-            TFeatures,
-            TContextRefinementRules,
-            TDefaultConfig,
-            TEffectiveConfig
-          >,
-    schema: TBodySchema,
-  ): RouteBuilderMethodStage<
-    MergeRouteSchemaPatch<TCurrentSchema, { body: TBodySchema }>,
-    TMethod,
-    TMethodParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig,
-    TEffectiveConfig
-  > {
-    this.assertPendingMethod("body");
-    this.applySchemaPatch({ body: schema });
-    return this as unknown as RouteBuilderMethodStage<
-      MergeRouteSchemaPatch<TCurrentSchema, { body: TBodySchema }>,
-      TMethod,
-      TMethodParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig,
-      TEffectiveConfig
-    >;
+  public schema(schema: RouteSchema): this {
+    this.assertMethod("schema");
+    return this.addToSchema(schema);
   }
 
-  public query<
-    TCurrentSchema extends RouteSchema,
-    TMethod extends RouteMethod,
-    TMethodParamsSchema extends RouteParamsSchema | undefined,
-    TQuerySchema extends z.ZodTypeAny,
-    TEffectiveConfig extends object,
-  >(
-    this: RouteBuilder<
-      TParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig
-    > &
-      RouteBuilderMethodStage<
-        TCurrentSchema,
-        TMethod,
-        TMethodParamsSchema,
-        TContextExtensions,
-        TFeatures,
-        TContextRefinementRules,
-        TDefaultConfig,
-        TEffectiveConfig
-      >,
-    schema: TQuerySchema,
-  ): RouteBuilderMethodStage<
-    MergeRouteSchemaPatch<TCurrentSchema, { query: TQuerySchema }>,
-    TMethod,
-    TMethodParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig,
-    TEffectiveConfig
-  > {
-    this.assertPendingMethod("query");
-    this.applySchemaPatch({ query: schema });
-    return this as unknown as RouteBuilderMethodStage<
-      MergeRouteSchemaPatch<TCurrentSchema, { query: TQuerySchema }>,
-      TMethod,
-      TMethodParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig,
-      TEffectiveConfig
-    >;
+  public body(schema: z.ZodTypeAny): this {
+    this.assertMethod("body");
+    return this.addToSchema({ body: schema });
   }
 
-  public headers<
-    TCurrentSchema extends RouteSchema,
-    TMethod extends RouteMethod,
-    TMethodParamsSchema extends RouteParamsSchema | undefined,
-    THeadersSchema extends z.ZodTypeAny,
-    TEffectiveConfig extends object,
-  >(
-    this: RouteBuilder<
-      TParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig
-    > &
-      RouteBuilderMethodStage<
-        TCurrentSchema,
-        TMethod,
-        TMethodParamsSchema,
-        TContextExtensions,
-        TFeatures,
-        TContextRefinementRules,
-        TDefaultConfig,
-        TEffectiveConfig
-      >,
-    schema: THeadersSchema,
-  ): RouteBuilderMethodStage<
-    MergeRouteSchemaPatch<TCurrentSchema, { headers: THeadersSchema }>,
-    TMethod,
-    TMethodParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig,
-    TEffectiveConfig
-  > {
-    this.assertPendingMethod("headers");
-    this.applySchemaPatch({ headers: schema });
-    return this as unknown as RouteBuilderMethodStage<
-      MergeRouteSchemaPatch<TCurrentSchema, { headers: THeadersSchema }>,
-      TMethod,
-      TMethodParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig,
-      TEffectiveConfig
-    >;
+  public query(schema: z.ZodTypeAny): this {
+    this.assertMethod("query");
+    return this.addToSchema({ query: schema });
   }
 
-  public response<
-    TCurrentSchema extends RouteSchema,
-    TMethod extends RouteMethod,
-    TMethodParamsSchema extends RouteParamsSchema | undefined,
-    TResponseSchema extends RouteResponseSchema,
-    TEffectiveConfig extends object,
-  >(
-    this: RouteBuilder<
-      TParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig
-    > &
-      RouteBuilderMethodStage<
-        TCurrentSchema,
-        TMethod,
-        TMethodParamsSchema,
-        TContextExtensions,
-        TFeatures,
-        TContextRefinementRules,
-        TDefaultConfig,
-        TEffectiveConfig
-      >,
-    schema: TResponseSchema & RouteResponseSchemaInput<TResponseSchema>,
-  ): RouteBuilderMethodStage<
-    MergeRouteSchemaPatch<TCurrentSchema, { response: TResponseSchema }>,
-    TMethod,
-    TMethodParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig,
-    TEffectiveConfig
-  > {
-    this.assertPendingMethod("response");
-    this.applySchemaPatch({ response: schema as TResponseSchema });
-    return this as unknown as RouteBuilderMethodStage<
-      MergeRouteSchemaPatch<TCurrentSchema, { response: TResponseSchema }>,
-      TMethod,
-      TMethodParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig,
-      TEffectiveConfig
-    >;
+  public headers(schema: z.ZodTypeAny): this {
+    this.assertMethod("headers");
+    return this.addToSchema({ headers: schema });
   }
 
-  public stream<
-    TCurrentSchema extends RouteSchema,
-    TMethod extends RouteMethod,
-    TMethodParamsSchema extends RouteParamsSchema | undefined,
-    TStreamSchema extends RouteStreamSchema,
-    TEffectiveConfig extends object,
-  >(
-    this: RouteBuilder<
-      TParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig
-    > &
-      RouteBuilderMethodStage<
-        TCurrentSchema,
-        TMethod,
-        TMethodParamsSchema,
-        TContextExtensions,
-        TFeatures,
-        TContextRefinementRules,
-        TDefaultConfig,
-        TEffectiveConfig
-      >,
-    events: TStreamSchema,
-  ): RouteBuilderMethodStage<
-    MergeRouteSchemaPatch<TCurrentSchema, { stream: TStreamSchema }>,
-    TMethod,
-    TMethodParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig,
-    TEffectiveConfig
-  > {
-    this.assertPendingMethod("stream");
-    this.applySchemaPatch({ stream: events });
-    return this as unknown as RouteBuilderMethodStage<
-      MergeRouteSchemaPatch<TCurrentSchema, { stream: TStreamSchema }>,
-      TMethod,
-      TMethodParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig,
-      TEffectiveConfig
-    >;
+  public response(schema: RouteResponseSchema): this {
+    this.assertMethod("response");
+    return this.addToSchema({ response: schema });
   }
 
-  public file<
-    TCurrentSchema extends RouteSchema,
-    TMethod extends RouteMethod,
-    TMethodParamsSchema extends RouteParamsSchema | undefined,
-    TFileConfig extends FileConfig,
-    TEffectiveConfig extends object,
-  >(
-    this: TMethod extends "get"
-      ? never
-      : RouteBuilder<
-          TParamsSchema,
-          TContextExtensions,
-          TFeatures,
-          TContextRefinementRules,
-          TDefaultConfig
-        > &
-          RouteBuilderMethodStage<
-            TCurrentSchema,
-            TMethod,
-            TMethodParamsSchema,
-            TContextExtensions,
-            TFeatures,
-            TContextRefinementRules,
-            TDefaultConfig,
-            TEffectiveConfig
-          >,
-    config?: TFileConfig,
-  ): RouteBuilderMethodStage<
-    MergeRouteSchemaPatch<TCurrentSchema, { file: TFileConfig }>,
-    TMethod,
-    TMethodParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig,
-    TEffectiveConfig
-  > {
-    this.assertPendingMethod("file");
-    this.applySchemaPatch({ file: (config ?? {}) as FileConfig });
-    return this as unknown as RouteBuilderMethodStage<
-      MergeRouteSchemaPatch<TCurrentSchema, { file: TFileConfig }>,
-      TMethod,
-      TMethodParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig,
-      TEffectiveConfig
-    >;
+  public throws(schema: RouteThrowsSchemaMap): this {
+    this.assertMethod("throws");
+    return this.addToSchema({ throws: schema });
   }
 
-  public files<
-    TCurrentSchema extends RouteSchema,
-    TMethod extends RouteMethod,
-    TMethodParamsSchema extends RouteParamsSchema | undefined,
-    TFilesConfig extends FilesConfig,
-    TEffectiveConfig extends object,
-  >(
-    this: TMethod extends "get"
-      ? never
-      : RouteBuilder<
-          TParamsSchema,
-          TContextExtensions,
-          TFeatures,
-          TContextRefinementRules,
-          TDefaultConfig
-        > &
-          RouteBuilderMethodStage<
-            TCurrentSchema,
-            TMethod,
-            TMethodParamsSchema,
-            TContextExtensions,
-            TFeatures,
-            TContextRefinementRules,
-            TDefaultConfig,
-            TEffectiveConfig
-          >,
-    config?: TFilesConfig,
-  ): RouteBuilderMethodStage<
-    MergeRouteSchemaPatch<TCurrentSchema, { files: TFilesConfig }>,
-    TMethod,
-    TMethodParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig,
-    TEffectiveConfig
-  > {
-    this.assertPendingMethod("files");
-    this.applySchemaPatch({ files: (config ?? {}) as FilesConfig });
-    return this as unknown as RouteBuilderMethodStage<
-      MergeRouteSchemaPatch<TCurrentSchema, { files: TFilesConfig }>,
-      TMethod,
-      TMethodParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig,
-      TEffectiveConfig
-    >;
+  public stream(events: RouteStreamSchema): this {
+    this.assertMethod("stream");
+    return this.addToSchema({ stream: events });
   }
 
-  public throws<
-    TCurrentSchema extends RouteSchema,
-    TMethod extends RouteMethod,
-    TMethodParamsSchema extends RouteParamsSchema | undefined,
-    TThrowsSchema extends RouteThrowsSchemaMap,
-    TEffectiveConfig extends object,
-  >(
-    this: RouteBuilder<
-      TParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig
-    > &
-      RouteBuilderMethodStage<
-        TCurrentSchema,
-        TMethod,
-        TMethodParamsSchema,
-        TContextExtensions,
-        TFeatures,
-        TContextRefinementRules,
-        TDefaultConfig,
-        TEffectiveConfig
-      >,
-    schema: TThrowsSchema & RouteThrowsSchemaInput<TThrowsSchema>,
-  ): RouteBuilderMethodStage<
-    MergeRouteSchemaPatch<TCurrentSchema, { throws: TThrowsSchema }>,
-    TMethod,
-    TMethodParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig,
-    TEffectiveConfig
-  > {
-    this.assertPendingMethod("throws");
-    this.applySchemaPatch({ throws: schema as TThrowsSchema });
-    return this as unknown as RouteBuilderMethodStage<
-      MergeRouteSchemaPatch<TCurrentSchema, { throws: TThrowsSchema }>,
-      TMethod,
-      TMethodParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig,
-      TEffectiveConfig
-    >;
+  public file(config: FileConfig = {}): this {
+    this.assertMethod("file");
+    return this.addToSchema({ file: config });
   }
 
-  public handle<
-    TSchema extends RouteSchema,
-    TMethod extends RouteMethod,
-    TMethodParamsSchema extends RouteParamsSchema | undefined,
-    TEffectiveConfig extends object,
-  >(
-    this: RouteBuilder<
-      TParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig
-    > &
-      RouteBuilderMethodStage<
-        TSchema,
-        TMethod,
-        TMethodParamsSchema,
-        TContextExtensions,
-        TFeatures,
-        TContextRefinementRules,
-        TDefaultConfig,
-        TEffectiveConfig
-      >,
-    handler: RouteHandler<
-      TSchema,
-      TMethodParamsSchema,
-      ResolveRouteContextForConfig<
-        TContextExtensions,
-        TContextRefinementRules,
-        TEffectiveConfig
-      >
-    >,
-  ): RouteBuilderMethodSelectionStage<
-    TParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig
-  > {
-    if (!this.pendingMethod) {
+  public files(config: FilesConfig = {}): this {
+    this.assertMethod("files");
+    return this.addToSchema({ files: config });
+  }
+
+  public handle(handler: RegisteredRouteHandler<TContextExtensions>): this {
+    if (!this.method) {
       throw new Error(
         "Invalid route chain: call an HTTP method first. Example: server.route().get().handle((c) => c.text('ok')).",
       );
     }
 
-    this.register({
-      method: this.pendingMethod,
-      handle: handler as unknown as RouteHandler<
-        RouteSchema,
-        RouteParamsSchema
-      >,
-      params: this.defaultParamsSchema as TMethodParamsSchema,
-      description: this.pendingDescription ?? undefined,
-      schema:
-        this.pendingSchema && Object.keys(this.pendingSchema).length > 0
-          ? this.pendingSchema
-          : undefined,
-      config: mergeRouteConfig<TFeatures>(
-        this.defaultConfig,
-        this.pendingConfig ?? {},
-      ),
-      procedures:
-        this.appliedProcedures.length > 0
-          ? [...this.appliedProcedures]
-          : undefined,
-    });
-
-    this.pendingMethod = null;
-    this.pendingDescription = null;
-    this.pendingSchema = null;
-    this.pendingConfig = null;
-    return this;
-  }
-
-  public describe<
-    TSchema extends RouteSchema,
-    TMethod extends RouteMethod,
-    TMethodParamsSchema extends RouteParamsSchema | undefined,
-    TEffectiveConfig extends object,
-  >(
-    this: RouteBuilder<
-      TParamsSchema,
+    const definition: RouteDefinition<
+      RouteSchema,
+      RouteParamsSchema | undefined,
       TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig
-    > &
-      RouteBuilderMethodStage<
-        TSchema,
-        TMethod,
-        TMethodParamsSchema,
-        TContextExtensions,
-        TFeatures,
-        TContextRefinementRules,
-        TDefaultConfig,
-        TEffectiveConfig
-      >,
-    description: string,
-  ): RouteBuilderMethodStage<
-    TSchema,
-    TMethod,
-    TMethodParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig,
-    TEffectiveConfig
-  > {
-    this.assertPendingMethod("describe");
+      TRouteConfigExtensions
+    > = {
+      method: this.method,
+      handle: handler,
+      params: this.routeParams,
+      description: this.description,
+      schema: Object.keys(this.declared).length > 0 ? this.declared : undefined,
+      config: mergeRouteConfig(this.routeConfig, this.methodConfig),
+      procedures: this.procedures.length > 0 ? [...this.procedures] : undefined,
+    };
+    this.register(definition);
 
-    this.pendingDescription = description;
+    this.method = undefined;
     return this;
   }
 
-  private selectMethod<TMethod extends RouteMethod>(
-    method: TMethod,
-  ): RouteBuilderMethodStage<
-    {},
-    TMethod,
-    TParamsSchema,
-    TContextExtensions,
-    TFeatures,
-    TContextRefinementRules,
-    TDefaultConfig,
-    TDefaultConfig
-  > {
-    if (this.pendingMethod) {
+  private selectMethod(method: RouteMethod): this {
+    if (this.method) {
       throw new Error(
-        `Invalid route chain: .${this.pendingMethod}() must be followed by .handle(...) before selecting another method. Example: server.route().${this.pendingMethod}().handle((c) => c.text('ok')).`,
+        `Invalid route chain: .${this.method}() must be followed by .handle(...) before selecting another method. Example: server.route().${this.method}().handle((c) => c.text('ok')).`,
       );
     }
 
-    this.pendingMethod = method;
-    this.pendingDescription = null;
-    this.pendingSchema = null;
-    this.pendingConfig = null;
-    return this as unknown as RouteBuilderMethodStage<
-      {},
-      TMethod,
-      TParamsSchema,
-      TContextExtensions,
-      TFeatures,
-      TContextRefinementRules,
-      TDefaultConfig,
-      TDefaultConfig
-    >;
+    this.method = method;
+    this.description = undefined;
+    this.declared = {};
+    this.methodConfig = {};
+    return this;
   }
 
-  private assertPendingMethod(caller: string): void {
-    if (!this.pendingMethod) {
+  private assertNoMethod(caller: "params" | "procedure"): void {
+    if (this.method) {
       throw new Error(
-        `Invalid route chain: call an HTTP method before .${caller}(...). Example: server.route().get().${caller === "describe" ? "describe('description')." : `${caller}(/* schema */).`}handle((c) => c.text('ok')).`,
+        `Invalid route chain: call .${caller}(...) before selecting an HTTP method.`,
       );
     }
   }
 
-  private applySchemaPatch(schemaPatch: Partial<RouteSchema>): void {
-    if (this.pendingMethod === "get" && schemaPatch.body !== undefined) {
+  private assertMethod(caller: string): void {
+    if (!this.method) {
+      const example =
+        caller === "describe"
+          ? "describe('description')."
+          : `${caller}(/* schema */).`;
+      throw new Error(
+        `Invalid route chain: call an HTTP method before .${caller}(...). Example: server.route().get().${example}handle((c) => c.text('ok')).`,
+      );
+    }
+  }
+
+  /** Merges `patch` into the method's schema, refusing what can't work. */
+  private addToSchema(patch: RouteSchema): this {
+    if (this.method === "get" && patch.body !== undefined) {
       throw new Error("GET routes cannot define a request body schema.");
     }
     if (
-      this.pendingMethod === "get" &&
-      (schemaPatch.file !== undefined || schemaPatch.files !== undefined)
+      this.method === "get" &&
+      (patch.file !== undefined || patch.files !== undefined)
     ) {
       throw new Error("GET routes cannot accept file uploads.");
     }
-    if (
-      schemaPatch.file !== undefined &&
-      this.pendingSchema?.files !== undefined
-    ) {
+
+    const merged: RouteSchema = { ...this.declared, ...patch };
+    if (merged.file !== undefined && merged.files !== undefined) {
       throw new Error(
         "Cannot combine .file(...) and .files(...) on the same route — choose one.",
       );
     }
-    if (
-      schemaPatch.files !== undefined &&
-      this.pendingSchema?.file !== undefined
-    ) {
-      throw new Error(
-        "Cannot combine .file(...) and .files(...) on the same route — choose one.",
-      );
-    }
-    this.pendingSchema = {
-      ...(this.pendingSchema ?? {}),
-      ...schemaPatch,
-    };
+    this.declared = merged;
+    return this;
   }
 }
 
 /**
- * Creates a fresh route builder.
- *
- * Internal-ish — `server.route()` calls this to wire the registration callback
- * to the current source file. Callers building custom integrations can use
- * this factory directly with their own `register` function.
+ * Creates a fresh route builder whose `.handle()` passes each method's
+ * definition to `register`. `server.route()` calls it with a callback that
+ * registers the definition for the file being loaded.
  */
-export function createRouteBuilder(
-  register: RouteRegistration,
-): RouteBuilderMethodSelectionStage;
 export function createRouteBuilder<
-  TContextExtensions extends object,
-  TFeatures extends RouteConfigCapabilities,
-  TContextRefinementRules extends ContextRefinementRule,
-  TInitialRouteDefaults extends object = {},
+  TContextExtensions extends object = {},
+  TRouteConfigExtensions extends object = {},
+  TContextRefinementRules extends ContextRefinementRule = never,
+  TDefaultRouteConfig extends object = {},
 >(
-  register: RouteRegistration<TContextExtensions, TFeatures>,
+  register: RouteRegistration<TContextExtensions, TRouteConfigExtensions>,
 ): RouteBuilderMethodSelectionStage<
   undefined,
   TContextExtensions,
-  TFeatures,
+  TRouteConfigExtensions,
   TContextRefinementRules,
-  TInitialRouteDefaults
->;
-export function createRouteBuilder<
-  TContextExtensions extends object,
-  TFeatures extends RouteConfigCapabilities,
-  TContextRefinementRules extends ContextRefinementRule,
-  TInitialRouteDefaults extends object = {},
->(
-  register: RouteRegistration<TContextExtensions, TFeatures>,
-): RouteBuilderMethodSelectionStage<
-  undefined,
-  TContextExtensions,
-  TFeatures,
-  TContextRefinementRules,
-  TInitialRouteDefaults
+  TDefaultRouteConfig
 > {
-  return new RouteBuilder<
+  // The stage interfaces are the typed surface and `RouteChain` only stores
+  // what the chain declared: each call returns the same object, typed as the
+  // stage that follows. Their method signatures differ only in those types.
+  return new RouteChain(
+    register,
+  ) as unknown as RouteBuilderMethodSelectionStage<
     undefined,
     TContextExtensions,
-    TFeatures,
+    TRouteConfigExtensions,
     TContextRefinementRules,
-    TInitialRouteDefaults
-  >(register);
+    TDefaultRouteConfig
+  >;
 }

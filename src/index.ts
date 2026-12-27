@@ -15,6 +15,8 @@ export {
   InMemoryIdempotencyStore,
 } from "./plugins/idempotency/index.js";
 export { z } from "zod";
+export { ApiError } from "./errors/api.js";
+export type { ApiErrorIssue } from "./errors/api.js";
 export type {
   ServerConstructOptions,
   ServerConfig,
@@ -24,10 +26,19 @@ export type { ModelDefinition } from "./types/model.js";
 export type {
   AuthState,
   Authenticator,
+  ContextRefinementRule,
+  InferPluginContext,
   ServerPlugin,
   ServerPluginContext,
 } from "./types/plugin.js";
-export type { RouteMethod, RouteDefinition } from "./types/route.js";
+export type { AuthenticationPluginOptions } from "./plugins/authentication.js";
+export type { CorsPluginOptions } from "./plugins/cors.js";
+export type {
+  RouteAroundHook,
+  RouteBeforeValidationHook,
+  RouteDefinition,
+  RouteMethod,
+} from "./types/route.js";
 export type { RouteConfig } from "./types/config.js";
 export type { RouteAuthenticationConfig } from "./types/authentication.js";
 export type { LoggerPluginOptions } from "./plugins/logger.js";
@@ -70,6 +81,7 @@ export type {
   RatelimitStateRecord,
   RatelimitStore,
   RatelimitLimitReachedInfo,
+  RatelimitContext,
 } from "./plugins/ratelimit/types.js";
 export type { RatelimitPluginOptions } from "./plugins/ratelimit/index.js";
 export type { RequestIdPluginOptions } from "./plugins/request-id.js";

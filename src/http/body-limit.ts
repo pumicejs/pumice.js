@@ -7,9 +7,11 @@ import { createApiJsonErrorResponse } from "./json-envelope.js";
 /** The limit for a route that declares nothing: 1 MiB. */
 export const DEFAULT_BODY_LIMIT = 1024 * 1024;
 
-// Room for the non-file form fields and the multipart boundaries around the
-// files an upload route declares.
-const MULTIPART_ALLOWANCE = 64 * 1024;
+/**
+ * Room for the non-file form fields and the multipart boundaries around the
+ * files an upload route declares.
+ */
+export const MULTIPART_ALLOWANCE = 64 * 1024;
 
 function declaredUploadSize(
   schema: RouteSchema | undefined,

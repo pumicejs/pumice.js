@@ -7,8 +7,9 @@ HTTP status first.
 
 The envelope is **mandatory for builder-driven responses** and **available
 as helpers** for custom plugin endpoints. You can still return a raw
-`Response` (or use `c.json(...)`) when you need a custom shape — that
-bypasses the envelope entirely.
+`Response` when you need a custom shape — that bypasses the envelope
+entirely. `c.json(payload)` doesn't: a 2xx goes out in the success envelope,
+like a plain return, and only a non-2xx status sends the payload raw.
 
 ---
 
@@ -200,8 +201,8 @@ import {
 return createApiJsonSuccessResponse({ user: { id: 1 } });
 // -> 200 { "code": "SUCCESS", "message": "OK", "data": { "user": { "id": 1 } } }
 
-return createApiJsonSuccessResponse({ pending: true }, 202);
-// -> 202
+return createApiJsonSuccessResponse({ pending: true }, { status: 202 });
+// -> 202 { "code": "SUCCESS", "message": "Accepted", "data": { "pending": true } }
 
 // error
 return createApiJsonErrorResponse(403, {
@@ -211,7 +212,8 @@ return createApiJsonErrorResponse(403, {
 // -> 403 { "code": "FORBIDDEN", "message": "Internal endpoint." }
 
 // body-only (no Response wrapper) — for when you want to set headers yourself
-const body: ApiJsonSuccessBody = buildApiJsonSuccessBody({ data: { ok: true } });
+const body: ApiJsonSuccessBody = buildApiJsonSuccessBody({ ok: true }, 200);
+// -> { "code": "SUCCESS", "message": "OK", "data": { "ok": true } }
 ```
 
 Every shipped plugin uses these helpers for its own endpoints
@@ -238,8 +240,8 @@ What _is_ customizable is **per-response**:
 
 - Pass `message: "..."` and `code: "..."` to `c.error(...)` to override the
   defaults on errors.
-- Use `c.json(...)` (or return a raw `Response`) to send a non-enveloped
-  body when you really need one.
+- Return a raw `Response` to send a non-enveloped body when you really need
+  one.
 
 Most apps standardize on the envelope and only escape for special cases
 (file downloads, server-sent events, websocket upgrades).

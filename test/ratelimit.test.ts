@@ -1,4 +1,10 @@
 import { beforeAll, describe, expect, it } from "vitest";
+import {
+  RatelimitPlugin,
+  Server,
+  type AuthState,
+  type RatelimitRule,
+} from "../src/index.js";
 import { call, socket, type CallInit } from "./helpers.js";
 import { server } from "./fixtures/apps/ratelimit/server.js";
 import { server as proxiedServer } from "./fixtures/apps/ratelimit-proxy/server.js";
@@ -34,27 +40,53 @@ describe("RatelimitPlugin", () => {
     expect(res.headers.get("ratelimit-reset")).toMatch(/^\d+$/);
   });
 
-  it.fails(
-    "sends the rate-limit headers on 429 and error responses too (REVIEW §1.8)",
-    async () => {
-      const as = client();
-      const invalid = await call(
-        server,
-        "/validated",
-        as({ method: "POST", json: { n: "x" } }),
-      );
-      expect(invalid.status).toBe(400);
-      expect(invalid.headers.get("ratelimit-limit")).toBe("2");
-      await call(server, "/validated", as({ method: "POST", json: { n: 1 } }));
-      const limited = await call(
-        server,
-        "/validated",
-        as({ method: "POST", json: { n: 1 } }),
-      );
-      expect(limited.status).toBe(429);
-      expect(limited.headers.get("ratelimit-remaining")).toBe("0");
-    },
-  );
+  it("sends the rate-limit headers on 429 and error responses too (REVIEW §1.8)", async () => {
+    const as = client();
+    const invalid = await call(
+      server,
+      "/validated",
+      as({ method: "POST", json: { n: "x" } }),
+    );
+    expect(invalid.status).toBe(400);
+    expect(invalid.headers.get("ratelimit-limit")).toBe("2");
+    await call(server, "/validated", as({ method: "POST", json: { n: 1 } }));
+    const limited = await call(
+      server,
+      "/validated",
+      as({ method: "POST", json: { n: 1 } }),
+    );
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("ratelimit-remaining")).toBe("0");
+    expect(limited.headers.get("x-ratelimit-remaining")).toBe("0");
+  });
+
+  it("sends the headers on a Response the handler builds itself", async () => {
+    const res = await call(server, "/raw", client()());
+    expect(res.body).toBe("ok");
+    expect(res.headers.get("ratelimit-remaining")).toBe("1");
+  });
+
+  describe("limits that admit nothing or make no sense (REVIEW §2.4)", () => {
+    it("refuses every request when the limit is 0", async () => {
+      const banned = client()({ headers: { "x-plan": "banned" } });
+      const res = await call(server, "/banned", banned);
+      expect(res.status).toBe(429);
+      expect(res.body.code).toBe("RATE_LIMITED");
+      expect(res.headers.get("retry-after")).toBe("60");
+      expect(res.headers.get("ratelimit-remaining")).toBe("0");
+      expect((await call(server, "/banned", client()())).status).toBe(200);
+    });
+
+    it.each([
+      ["a limit that isn't a number", { "x-limit": "NaN" }],
+      ["an endless limit", { "x-limit": "Infinity" }],
+      ["a timeframe of 0", { "x-timeframe": "0" }],
+      ["a negative cost", { "x-cost": "-1" }],
+    ])("fails the request, not open, for %s", async (_name, headers) => {
+      const res = await call(server, "/misconfigured", client()({ headers }));
+      expect(res.status).toBe(500);
+    });
+  });
 
   describe("client address (REVIEW §2.1)", () => {
     it("keys on the socket address and ignores X-Forwarded-For by default", async () => {
@@ -106,6 +138,18 @@ describe("RatelimitPlugin", () => {
       expect(limited.status).toBe(429);
       expect(limited.body.code).toBe("SLOW_DOWN");
       expect(limited.headers.get("retry-after")).not.toBeNull();
+    });
+
+    it("names the default algorithm in the bucket's key", async () => {
+      const as: CallInit = {
+        env: socket("10.0.0.1"),
+        headers: { "x-forwarded-for": "203.0.113.51" },
+      };
+      await call(proxiedServer, "/limited", as);
+      const limited = await call(proxiedServer, "/limited", as);
+      expect(limited.body.data.key).toBe(
+        "ip:203.0.113.51|route:/limited|sliding-window:#0",
+      );
     });
   });
 
@@ -205,5 +249,35 @@ describe("RatelimitPlugin", () => {
       expect(res.status).toBe(200);
       expect(res.headers.get("ratelimit-limit")).toBeNull();
     }
+  });
+});
+
+describe("RatelimitPlugin types", () => {
+  type Auth = {
+    auth: AuthState<{ user: { id: string; tier: "free" | "pro" } }>;
+  };
+
+  it("types callbacks with what the plugins before it put on the context", () => {
+    new Server()
+      .use(RatelimitPlugin<Auth>({ userId: (c) => c.auth.data?.user.id }))
+      .config({
+        routes: {
+          ratelimit: {
+            limit: (c) => (c.auth.data?.user.tier === "pro" ? 1000 : 100),
+            timeframe: 60_000,
+          },
+        },
+      });
+    const rule: RatelimitRule<Auth> = {
+      limit: 10,
+      timeframe: 1_000,
+      skip: (c) => c.auth.authenticated,
+    };
+    const untyped: RatelimitRule = {
+      // @ts-expect-error -- without the type argument nothing says c.auth is there
+      limit: (c) => (c.auth ? 1 : 2),
+      timeframe: 1_000,
+    };
+    expect([rule, untyped]).toHaveLength(2);
   });
 });

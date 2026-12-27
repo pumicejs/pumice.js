@@ -6,11 +6,10 @@ import {
   zodToSerializableJsonSchema,
 } from "../src/schema/json-schema.js";
 import { ModelRegistry } from "../src/schema/models.js";
-import { call } from "./helpers.js";
+import { call, EMPTY_APP } from "./helpers.js";
 import { server } from "./fixtures/apps/models/server.js";
 
 const SCHEMA = "https://json-schema.org/draft/2020-12/schema";
-const EMPTY_APP = new URL("./fixtures/apps/empty/", import.meta.url).pathname;
 
 const ref = (name: string) => ({ $ref: `#/models/${name}` });
 
@@ -667,6 +666,7 @@ describe("declaring models", () => {
       standalone.models([{ name: "Thing", schema: z.number() }]),
     ).toThrow('model "Thing" is declared twice');
     expect(() =>
+      // @ts-expect-error the compiler refuses the name too; this is the runtime check
       new ServerBuilder().models([{ name: "thing", schema: Thing }]),
     ).toThrow(/^ServerBuilder\.models: model name "thing"/);
   });

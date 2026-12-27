@@ -1,11 +1,13 @@
 import type {
+  AnyRouteProcedureDefinition,
   ProcedureParamsSchema,
-  RouteProcedureDefinition,
   RouteProcedureFactory,
   RouteProcedureHandler,
 } from "../types/procedure.js";
 import type { ContextRefinementRule } from "../types/plugin.js";
 import type {
+  ObjectInputSchema,
+  ParamsAreAnObject,
   RouteThrowsSchema,
   RouteThrowsSchemaInput,
   RouteThrowsSchemaMap,
@@ -35,7 +37,7 @@ import type {
  *
  * @typeParam TConfig Use-site config shape declared via `.config<T>()` (defaults to `{}`).
  * @typeParam TParamsSchema Path-params schema declared via `.params(...)`.
- * @typeParam TBaseContext Plugin-contributed context fields visible inside the handler.
+ * @typeParam TContextExtensions Plugin-contributed context fields visible inside the handler.
  * @typeParam TContextRefinementRules Conditional context refinements applied based on default route config.
  * @typeParam TDefaultRouteConfig Server-wide default route config used to decide which refinements apply.
  * @typeParam TThrowsSchema Errors declared via `.throws(...)`; `undefined` means any 4xx.
@@ -65,7 +67,7 @@ import type {
 export interface ProcedureBuilderStage<
   TConfig extends object = {},
   TParamsSchema extends ProcedureParamsSchema | undefined = undefined,
-  TBaseContext extends object = {},
+  TContextExtensions extends object = {},
   TContextRefinementRules extends ContextRefinementRule = never,
   TDefaultRouteConfig extends object = {},
   TThrowsSchema extends RouteThrowsSchema | undefined = undefined,
@@ -92,7 +94,7 @@ export interface ProcedureBuilderStage<
   config<TNextConfig extends object>(): ProcedureBuilderStage<
     TNextConfig,
     TParamsSchema,
-    TBaseContext,
+    TContextExtensions,
     TContextRefinementRules,
     TDefaultRouteConfig,
     TThrowsSchema
@@ -103,7 +105,8 @@ export interface ProcedureBuilderStage<
    *
    * The schema is merged with the route's own params at registration. Mixed
    * sources must all be `z.object(...)`. The route's own `.params(...)` wins
-   * on colliding keys.
+   * on colliding keys, and the procedure then receives the value the route's
+   * schema produced.
    *
    * Inside the handler, the validated params are available on `c.params`.
    *
@@ -115,11 +118,11 @@ export interface ProcedureBuilderStage<
    * ```
    */
   params<TNextParamsSchema extends ProcedureParamsSchema>(
-    schema: TNextParamsSchema,
+    schema: ObjectInputSchema<TNextParamsSchema, ParamsAreAnObject>,
   ): ProcedureBuilderStage<
     TConfig,
     TNextParamsSchema,
-    TBaseContext,
+    TContextExtensions,
     TContextRefinementRules,
     TDefaultRouteConfig,
     TThrowsSchema
@@ -157,7 +160,7 @@ export interface ProcedureBuilderStage<
   ): ProcedureBuilderStage<
     TConfig,
     TParamsSchema,
-    TBaseContext,
+    TContextExtensions,
     TContextRefinementRules,
     TDefaultRouteConfig,
     TNextThrowsSchema
@@ -174,16 +177,18 @@ export interface ProcedureBuilderStage<
    *   is the default).
    * - `c.error({...})` — typed `ApiError` factory; throw to surface 4xx errors.
    *   Takes what `.throws(...)` declares, or any 4xx when nothing is declared.
+   * - The rest of Hono's `Context`, so `c` can be passed to Hono helpers.
    *
    * Handler return value:
    * - Returning a non-empty object **contributes those keys** to `c.procedures`
    *   on every route that attaches this procedure (typed precisely from the
-   *   inferred return type).
+   *   inferred return type): `return { user }` gives `c.procedures.user`.
    * - Returning `void` / `undefined` contributes nothing.
    *
    * The returned factory is callable as `myProcedure(config)` (or just
    * `myProcedure()` if `TConfig` has no required keys) and yields the value
-   * passed to `route().procedure(...)`.
+   * passed to `route().procedure(...)`. The definition it returns keeps the
+   * params and throws declared before `.handle()`.
    *
    * @example
    * ```ts
@@ -207,7 +212,7 @@ export interface ProcedureBuilderStage<
       TConfig,
       TParamsSchema,
       TContributions,
-      TBaseContext,
+      TContextExtensions,
       TContextRefinementRules,
       TDefaultRouteConfig,
       TThrowsSchema
@@ -216,189 +221,67 @@ export interface ProcedureBuilderStage<
     TConfig,
     TParamsSchema,
     Awaited<TContributions> extends object ? Awaited<TContributions> : {},
-    TBaseContext,
+    TContextExtensions,
     TContextRefinementRules,
     TDefaultRouteConfig,
     TThrowsSchema
   >;
 }
 
-/**
- * Concrete implementation of {@link ProcedureBuilderStage}.
- *
- * Most callers should not instantiate this directly — use `server.procedure()`
- * (which returns the typed builder interface) and let TypeScript drive the
- * chain.
- */
-export class ProcedureBuilder<
-  TConfig extends object = {},
-  TParamsSchema extends ProcedureParamsSchema | undefined = undefined,
-  TBaseContext extends object = {},
-  TContextRefinementRules extends ContextRefinementRule = never,
-  TDefaultRouteConfig extends object = {},
-  TThrowsSchema extends RouteThrowsSchema | undefined = undefined,
-> implements ProcedureBuilderStage<
-  TConfig,
-  TParamsSchema,
-  TBaseContext,
-  TContextRefinementRules,
-  TDefaultRouteConfig,
-  TThrowsSchema
-> {
-  private paramsSchema: ProcedureParamsSchema | undefined = undefined;
-  private throwsSchema: RouteThrowsSchema | undefined = undefined;
-
-  public config<TNextConfig extends object>(): ProcedureBuilderStage<
-    TNextConfig,
-    TParamsSchema,
-    TBaseContext,
-    TContextRefinementRules,
-    TDefaultRouteConfig,
-    TThrowsSchema
-  > {
-    return this as unknown as ProcedureBuilderStage<
-      TNextConfig,
-      TParamsSchema,
-      TBaseContext,
-      TContextRefinementRules,
-      TDefaultRouteConfig,
-      TThrowsSchema
-    >;
-  }
-
-  public params<TNextParamsSchema extends ProcedureParamsSchema>(
-    schema: TNextParamsSchema,
-  ): ProcedureBuilderStage<
-    TConfig,
-    TNextParamsSchema,
-    TBaseContext,
-    TContextRefinementRules,
-    TDefaultRouteConfig,
-    TThrowsSchema
-  > {
-    this.paramsSchema = schema;
-    return this as unknown as ProcedureBuilderStage<
-      TConfig,
-      TNextParamsSchema,
-      TBaseContext,
-      TContextRefinementRules,
-      TDefaultRouteConfig,
-      TThrowsSchema
-    >;
-  }
-
-  public throws<TNextThrowsSchema extends RouteThrowsSchemaMap>(
-    schema: TNextThrowsSchema & RouteThrowsSchemaInput<TNextThrowsSchema>,
-  ): ProcedureBuilderStage<
-    TConfig,
-    TParamsSchema,
-    TBaseContext,
-    TContextRefinementRules,
-    TDefaultRouteConfig,
-    TNextThrowsSchema
-  > {
-    this.throwsSchema = schema;
-    return this as unknown as ProcedureBuilderStage<
-      TConfig,
-      TParamsSchema,
-      TBaseContext,
-      TContextRefinementRules,
-      TDefaultRouteConfig,
-      TNextThrowsSchema
-    >;
-  }
-
-  public handle<TContributions extends object | void | undefined>(
-    handler: RouteProcedureHandler<
-      TConfig,
-      TParamsSchema,
-      TContributions,
-      TBaseContext,
-      TContextRefinementRules,
-      TDefaultRouteConfig,
-      TThrowsSchema
-    >,
-  ): RouteProcedureFactory<
-    TConfig,
-    TParamsSchema,
-    Awaited<TContributions> extends object ? Awaited<TContributions> : {},
-    TBaseContext,
-    TContextRefinementRules,
-    TDefaultRouteConfig,
-    TThrowsSchema
-  > {
-    const paramsSchema = this.paramsSchema as TParamsSchema | undefined;
-    const throws = this.throwsSchema as TThrowsSchema | undefined;
-
-    const factory = ((config?: TConfig) => {
-      const definition: RouteProcedureDefinition<
-        TConfig,
-        TParamsSchema,
-        Awaited<TContributions> extends object ? Awaited<TContributions> : {},
-        TBaseContext,
-        TContextRefinementRules,
-        TDefaultRouteConfig,
-        TThrowsSchema
-      > = {
-        config: (config ?? ({} as TConfig)) as TConfig,
-        paramsSchema,
-        throws,
-        handler: handler as unknown as RouteProcedureHandler<
-          TConfig,
-          TParamsSchema,
-          | (Awaited<TContributions> extends object
-              ? Awaited<TContributions>
-              : {})
-          | void,
-          TBaseContext,
-          TContextRefinementRules,
-          TDefaultRouteConfig,
-          TThrowsSchema
-        >,
-      };
-      return definition;
-    }) as RouteProcedureFactory<
-      TConfig,
-      TParamsSchema,
-      Awaited<TContributions> extends object ? Awaited<TContributions> : {},
-      TBaseContext,
-      TContextRefinementRules,
-      TDefaultRouteConfig,
-      TThrowsSchema
-    >;
-
-    return factory;
-  }
-}
+/** The procedure builder at runtime; its types live on {@link ProcedureBuilderStage}. */
+type ProcedureChain = {
+  config(): ProcedureChain;
+  params(schema: ProcedureParamsSchema): ProcedureChain;
+  throws(schema: RouteThrowsSchema): ProcedureChain;
+  handle(
+    handler: AnyRouteProcedureDefinition["handler"],
+  ): (config?: object) => AnyRouteProcedureDefinition;
+};
 
 /**
- * Creates a fresh procedure builder.
- *
- * Internal-ish — `server.procedure()` calls this with the server's typed
- * context extensions / refinement rules so the builder's handler context
- * matches the server's contract.
+ * Creates a fresh procedure builder. `server.procedure()` calls it with the
+ * server's context extensions, refinement rules and default route config, so
+ * the handler's context matches the server's.
  */
 export function createProcedureBuilder<
-  TBaseContext extends object,
+  TContextExtensions extends object,
   TContextRefinementRules extends ContextRefinementRule = never,
   TDefaultRouteConfig extends object = {},
 >(): ProcedureBuilderStage<
   {},
   undefined,
-  TBaseContext,
+  TContextExtensions,
   TContextRefinementRules,
   TDefaultRouteConfig
 > {
-  return new ProcedureBuilder<
+  let paramsSchema: ProcedureParamsSchema | undefined;
+  let throws: RouteThrowsSchema | undefined;
+
+  const builder: ProcedureChain = {
+    config: () => builder,
+    params(schema) {
+      paramsSchema = schema;
+      return builder;
+    },
+    throws(schema) {
+      throws = schema;
+      return builder;
+    },
+    handle(handler) {
+      // What was declared up to now: a later `.params()` on the same builder
+      // doesn't change procedures it already made.
+      const declared = { paramsSchema, throws };
+      return (config = {}) => ({ config, ...declared, handler });
+    },
+  };
+
+  // `ProcedureBuilderStage` is the typed surface and `ProcedureChain` only
+  // stores what the chain declared: each call returns the same object, typed
+  // as the stage that follows.
+  return builder as unknown as ProcedureBuilderStage<
     {},
     undefined,
-    TBaseContext,
-    TContextRefinementRules,
-    TDefaultRouteConfig
-  >() as unknown as ProcedureBuilderStage<
-    {},
-    undefined,
-    TBaseContext,
+    TContextExtensions,
     TContextRefinementRules,
     TDefaultRouteConfig
   >;

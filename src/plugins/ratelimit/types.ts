@@ -1,17 +1,32 @@
 import type { Context } from "hono";
 
 /**
- * A numeric value that can be a literal or computed per request.
+ * The context the rate limiter's callbacks receive: Hono's, plus `TContext`,
+ * what the plugins that run before it put there (`c.auth`, `c.requestId`).
  *
- * Use the function form when the value depends on request data — e.g.
- * different limits per authenticated user tier:
+ * The limiter runs before validation, so `c.body`, `c.query` and `c.params`
+ * don't exist yet, and before its own `c.ratelimiting` is set.
+ *
+ * @typeParam TContext The plugins' context fields, given to
+ * `RatelimitPlugin<TContext>()`. Defaults to none.
+ */
+export type RatelimitContext<TContext extends object = {}> = Context & TContext;
+
+/**
+ * A number given as a literal or worked out per request.
+ *
+ * Use the function form when the value depends on the request, such as a
+ * limit per plan. To read `c.auth` in it, give the plugin the context type:
  *
  * ```ts
- * limit: (c) => c.auth.data?.user.tier === "pro" ? 1000 : 100
+ * type Auth = { auth: AuthState<{ user: { plan: "free" | "pro" } }> };
+ * server.use(RatelimitPlugin<Auth>());
+ * // in a route's config:
+ * limit: (c) => (c.auth.data?.user.plan === "pro" ? 1000 : 100)
  * ```
  */
-export type RatelimitDynamicNumber =
-  number | ((context: Context) => number | Promise<number>);
+export type RatelimitDynamicNumber<TContext extends object = {}> =
+  number | ((context: RatelimitContext<TContext>) => number | Promise<number>);
 
 /**
  * High-level descriptor of which callers share the same bucket.
@@ -33,21 +48,22 @@ export type RatelimitDynamicNumber =
 export type RatelimitScopePart = "ip" | "user" | "route" | "global";
 
 /**
- * Configurable scope. See {@link RatelimitScopePart} for parts.
+ * Who shares a bucket: one {@link RatelimitScopePart}, several joined, one
+ * with a fallback, or a function that returns the key itself.
  */
-export type RatelimitScopeExpression =
+export type RatelimitScopeExpression<TContext extends object = {}> =
   | RatelimitScopePart
   | RatelimitScopePart[]
   | {
       by: RatelimitScopePart;
       fallback?: RatelimitScopePart;
     }
-  | ((context: Context) => string | Promise<string>);
+  | ((context: RatelimitContext<TContext>) => string | Promise<string>);
 
 /**
  * Fields shared by every algorithm.
  */
-type RatelimitSharedRuleFields = {
+type RatelimitSharedRuleFields<TContext extends object> = {
   /**
    * Optional name used to target this rule via `c.ratelimiting("name")`.
    *
@@ -60,7 +76,7 @@ type RatelimitSharedRuleFields = {
    *
    * Defaults to `["ip", "route"]` — per IP, per matched route pattern.
    */
-  scope?: RatelimitScopeExpression;
+  scope?: RatelimitScopeExpression<TContext>;
   /**
    * Whether path params are part of the bucket key.
    *
@@ -70,11 +86,11 @@ type RatelimitSharedRuleFields = {
    */
   respectParams?: boolean | string[];
   /**
-   * How many tokens this request consumes from the bucket.
+   * How many tokens this request consumes from the bucket: 0 or more.
    *
    * Useful for weighting expensive endpoints. Defaults to `1`.
    */
-  cost?: number | ((context: Context) => number | Promise<number>);
+  cost?: RatelimitDynamicNumber<TContext>;
   /**
    * When `true`, the plugin's pre-validation hook only **checks** the
    * bucket — it does not auto-consume on every request. The handler is
@@ -87,7 +103,7 @@ type RatelimitSharedRuleFields = {
    *   const ok = await checkPassword(...);
    *   if (!ok) {
    *     await c.ratelimiting.consume();
-   *     return c.error({ status: 401, code: "INVALID_CREDENTIALS" });
+   *     throw c.error({ status: 401, code: "INVALID_CREDENTIALS" });
    *   }
    *   await c.ratelimiting.reset(); // wipe failed-attempt counter
    *   return ...;
@@ -102,7 +118,7 @@ type RatelimitSharedRuleFields = {
    *
    * Returning `true` skips both the check and the consume.
    */
-  skip?: (context: Context) => boolean | Promise<boolean>;
+  skip?: (context: RatelimitContext<TContext>) => boolean | Promise<boolean>;
   /**
    * Set to `true` to disable this rule without removing it from config.
    * Useful for staged rollouts via dynamic config.
@@ -110,22 +126,26 @@ type RatelimitSharedRuleFields = {
   disabled?: boolean;
 };
 
-type RatelimitCoreRuleFields = {
+type RatelimitCoreRuleFields<TContext extends object> = {
   /**
    * Maximum number of requests permitted in `timeframe`.
    *
    * For `token-bucket`, this is the refill amount (tokens per
    * `timeframe`). For `leaky-bucket`, this is the bucket capacity.
+   *
+   * 0 or less refuses every request (a banned plan, say). A value that isn't a
+   * finite number is a configuration error: the request fails with a 500
+   * rather than go unlimited. To exempt a request, use {@link skip}.
    */
-  limit: RatelimitDynamicNumber;
+  limit: RatelimitDynamicNumber<TContext>;
   /**
-   * Window length in milliseconds.
+   * Window length in milliseconds, above 0.
    *
    * - `fixed-window` / `sliding-window`: width of the counting window
    * - `token-bucket`: time over which `limit` tokens are refilled
    * - `leaky-bucket`: time over which the bucket fully drains
    */
-  timeframe: RatelimitDynamicNumber;
+  timeframe: RatelimitDynamicNumber<TContext>;
 };
 
 /**
@@ -134,10 +154,11 @@ type RatelimitCoreRuleFields = {
  * Cheap and predictable; can allow a 2x burst at window boundaries.
  * This is the default algorithm.
  */
-export type RatelimitFixedWindowRule = RatelimitSharedRuleFields &
-  RatelimitCoreRuleFields & {
-    algorithm?: "fixed-window";
-  };
+export type RatelimitFixedWindowRule<TContext extends object = {}> =
+  RatelimitSharedRuleFields<TContext> &
+    RatelimitCoreRuleFields<TContext> & {
+      algorithm?: "fixed-window";
+    };
 
 /**
  * Approximated sliding window using two adjacent fixed windows.
@@ -145,10 +166,11 @@ export type RatelimitFixedWindowRule = RatelimitSharedRuleFields &
  * Smoother than fixed-window without the memory cost of a full request
  * log. Recommended when you want to avoid boundary-effect bursts.
  */
-export type RatelimitSlidingWindowRule = RatelimitSharedRuleFields &
-  RatelimitCoreRuleFields & {
-    algorithm: "sliding-window";
-  };
+export type RatelimitSlidingWindowRule<TContext extends object = {}> =
+  RatelimitSharedRuleFields<TContext> &
+    RatelimitCoreRuleFields<TContext> & {
+      algorithm: "sliding-window";
+    };
 
 /**
  * Token bucket — refills `limit` tokens over `timeframe`, allowing
@@ -156,37 +178,39 @@ export type RatelimitSlidingWindowRule = RatelimitSharedRuleFields &
  *
  * Recommended for APIs where short bursts are expected and acceptable.
  */
-export type RatelimitTokenBucketRule = RatelimitSharedRuleFields &
-  RatelimitCoreRuleFields & {
-    algorithm: "token-bucket";
-    /**
-     * Maximum tokens the bucket can hold. Defaults to `limit`.
-     *
-     * Set higher than `limit` to allow short bursts above the steady
-     * refill rate.
-     */
-    burst?: RatelimitDynamicNumber;
-  };
+export type RatelimitTokenBucketRule<TContext extends object = {}> =
+  RatelimitSharedRuleFields<TContext> &
+    RatelimitCoreRuleFields<TContext> & {
+      algorithm: "token-bucket";
+      /**
+       * Maximum tokens the bucket can hold. Defaults to `limit`.
+       *
+       * Set higher than `limit` to allow short bursts above the steady
+       * refill rate.
+       */
+      burst?: RatelimitDynamicNumber<TContext>;
+    };
 
 /**
  * Leaky bucket — requests fill a bucket of capacity `limit` that drains
  * at a steady rate over `timeframe`. Smooths bursty traffic.
  */
-export type RatelimitLeakyBucketRule = RatelimitSharedRuleFields &
-  RatelimitCoreRuleFields & {
-    algorithm: "leaky-bucket";
-  };
+export type RatelimitLeakyBucketRule<TContext extends object = {}> =
+  RatelimitSharedRuleFields<TContext> &
+    RatelimitCoreRuleFields<TContext> & {
+      algorithm: "leaky-bucket";
+    };
 
 /**
  * One ratelimit rule. The discriminator on `algorithm` causes
  * algorithm-specific fields (e.g. `burst` on `token-bucket`) to appear
  * only when the corresponding algorithm is selected.
  */
-export type RatelimitRule =
-  | RatelimitFixedWindowRule
-  | RatelimitSlidingWindowRule
-  | RatelimitTokenBucketRule
-  | RatelimitLeakyBucketRule;
+export type RatelimitRule<TContext extends object = {}> =
+  | RatelimitFixedWindowRule<TContext>
+  | RatelimitSlidingWindowRule<TContext>
+  | RatelimitTokenBucketRule<TContext>
+  | RatelimitLeakyBucketRule<TContext>;
 
 /**
  * Per-route ratelimit configuration.
@@ -197,11 +221,11 @@ export type RatelimitRule =
  * - `{ rules: RatelimitRule[] }` — stack multiple rules (e.g. burst +
  *   long-window). 429 if any one rule is exceeded.
  */
-export type RouteRatelimitConfig =
+export type RouteRatelimitConfig<TContext extends object = {}> =
   | false
-  | RatelimitRule
+  | RatelimitRule<TContext>
   | {
-      rules: RatelimitRule[];
+      rules: RatelimitRule<TContext>[];
       /** Disable all rules without removing them from config. */
       disabled?: boolean;
     };
@@ -209,8 +233,8 @@ export type RouteRatelimitConfig =
 /**
  * Route-config extension contributed by `RatelimitPlugin`.
  */
-export type RatelimitRouteConfigExtension = {
-  ratelimit?: RouteRatelimitConfig;
+export type RatelimitRouteConfigExtension<TContext extends object = {}> = {
+  ratelimit?: RouteRatelimitConfig<TContext>;
 };
 
 /**
@@ -305,6 +329,12 @@ export type RatelimitStateRecord = {
  * The default `InMemoryRatelimitStore` implements this with a `Map`
  * and lazy TTL eviction. Distributed setups should provide their own
  * implementation backed by Redis, Memcached, etc.
+ *
+ * The plugin reads a bucket, works out the answer and writes it back, so two
+ * requests at the same moment can both read the old count, and a burst can
+ * overshoot the limit by the requests in flight. An operation a shared store
+ * can do atomically (an `increment`) is on the roadmap ("Rest of the rate
+ * limiter's weaknesses"); until then this shape is what a store implements.
  */
 export interface RatelimitStore {
   /** Reads a bucket; returns `undefined` when missing or expired. */
@@ -319,9 +349,9 @@ export interface RatelimitStore {
  * Information passed to {@link RatelimitPluginOptions.onLimitReached}
  * when a request is rejected.
  */
-export type RatelimitLimitReachedInfo = {
+export type RatelimitLimitReachedInfo<TContext extends object = {}> = {
   /** The rule that triggered the rejection. */
-  rule: RatelimitRule;
+  rule: RatelimitRule<TContext>;
   /** Resolved bucket key. */
   key: string;
   /** Snapshot of the bucket at rejection time. */

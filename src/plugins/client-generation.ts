@@ -1,9 +1,3 @@
-import type { Context } from "hono";
-import type { Server as ServerInstance } from "../structures/server.js";
-import {
-  createApiJsonErrorResponse,
-  createApiJsonSuccessResponse,
-} from "../http/json-envelope.js";
 import type { ServerPlugin } from "../types/plugin.js";
 import type { RouteMethod } from "../types/route.js";
 import {
@@ -13,10 +7,11 @@ import {
   type ClientManifestMethod,
   type ClientManifestRoute,
 } from "../client-manifest.js";
-import type {
-  ClientGenerationRouteConfigExtension,
-  ClientManifestGenerationAccess,
-} from "../types/client-generation.js";
+import type { ClientGenerationRouteConfigExtension } from "../types/client-generation.js";
+import {
+  serveManifest,
+  type ManifestAuthenticator,
+} from "./manifest-endpoint.js";
 
 /**
  * Options for {@link ClientGenerationPlugin}.
@@ -39,17 +34,16 @@ export type ClientGenerationPluginOptions = {
    *
    * @example
    * ```ts
-   * authenticator: async (c) => {
-   *   const token = c.req.header("x-internal-token");
-   *   return token === process.env.CLIENT_GEN_TOKEN
+   * authenticator: (c) => {
+   *   // An unset token must lock the manifest, not open it.
+   *   const token = process.env.CLIENT_GEN_TOKEN;
+   *   return token && c.req.header("x-internal-token") === token
    *     ? { allow: true }
    *     : { allow: false, status: 401, code: "UNAUTHORIZED", message: "Bad token" };
    * }
    * ```
    */
-  authenticator?: (
-    context: Context,
-  ) => ClientManifestGenerationAccess | Promise<ClientManifestGenerationAccess>;
+  authenticator?: ManifestAuthenticator;
 };
 
 /** The manifest without `exposeClient: false` methods, and the models only they used. */
@@ -111,12 +105,13 @@ function filterManifestByExposeClient(
  * // hide a route from codegen
  * server.route().post().config({ exposeClient: false }).handle(...);
  *
- * // gated manifest
+ * // gated manifest; an unset token locks it rather than matching no header
  * server.use(ClientGenerationPlugin({
  *   path: "/__codegen__/manifest",
- *   authenticator: async (c) => c.req.header("x-codegen-token") === SECRET
- *     ? { allow: true }
- *     : { allow: false, status: 401 },
+ *   authenticator: (c) =>
+ *     SECRET && c.req.header("x-codegen-token") === SECRET
+ *       ? { allow: true }
+ *       : { allow: false, status: 401 },
  * }));
  * ```
  */
@@ -127,27 +122,11 @@ export function ClientGenerationPlugin(
     id: "pumice.js/client-generation",
     unique: true,
     apply({ server, app }) {
-      const path = options.path ?? "/@client";
-      const serverInstance = server as unknown as ServerInstance;
-
-      app.get(path, async (context) => {
-        if (options.authenticator) {
-          const access = await options.authenticator(context);
-          if (!access.allow) {
-            const status = access.status ?? 403;
-            return createApiJsonErrorResponse(status, {
-              code: access.code ?? "FORBIDDEN",
-              message:
-                access.message ??
-                "You are not allowed to access the client manifest.",
-            });
-          }
-        }
-
-        const manifest = serverInstance.getClientManifest();
-        const payload = filterManifestByExposeClient(manifest);
-
-        return createApiJsonSuccessResponse(payload);
+      serveManifest(app, {
+        path: options.path ?? "/@client",
+        authenticator: options.authenticator,
+        deniedMessage: "You are not allowed to access the client manifest.",
+        build: () => filterManifestByExposeClient(server.getClientManifest()),
       });
     },
   };

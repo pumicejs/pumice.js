@@ -184,6 +184,7 @@ server
   .route()
   .procedure(postProcedure())                                  // 404, 403 NOT_OWNER
   .patch()
+  .body(z.object({ title: z.string() }))
   .throws({ 409: { TITLE_TAKEN: { message: "Title taken." } } }) // and 409 TITLE_TAKEN
   .handle((c) => renamePost(c.procedures.post, c.body));
 ```

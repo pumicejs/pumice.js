@@ -35,7 +35,10 @@ A `ModelDefinition` is `{ name, schema, description? }`:
 | `schema` | The zod schema your routes use. Anything but `z.void()`: objects, enums, unions. |
 | `description` | Markdown for the model's page and its generated type. Defaults to the schema's own `.describe()` text. |
 
-`models()` appends, so several calls add up. It throws, at the call, when:
+`models()` appends, so several calls add up. A name that isn't PascalCase and a `z.void()` model
+are compile errors where the compiler can see them: the name written in the call (or `as const`;
+`satisfies ModelDefinition[]` widens names to `string`), the schema in either form. Either way it
+throws, at the call, when:
 
 - a name isn't PascalCase, or is already taken;
 - the same schema is declared twice, or two objects have the same properties (the same property

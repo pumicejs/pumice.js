@@ -1,22 +1,66 @@
+/**
+ * A route's schema contract (`RouteSchema`) and the types inferred from it:
+ * what a handler's `c.body` / `c.query` / ... hold, what `c.error`,
+ * `c.response` and `c.json` take, and what the handler may return.
+ */
 import type { Context } from "hono";
 import type { z } from "zod";
 import type { ApiError, ApiErrorIssue } from "../errors/api.js";
 import type { FileConfig, FilesConfig, UploadedFile } from "./file.js";
-
-export type { Simplify } from "../utils/types.js";
 import type { Simplify } from "../utils/types.js";
 
-export type AnyRouteSchema = z.ZodTypeAny;
+/** Any zod schema accepted for a route's or a procedure's path params. */
 export type RouteParamsSchema = z.ZodTypeAny;
+
+/** What the compiler says about a params schema that can't take an object. */
+export type ParamsAreAnObject =
+  "Path params arrive as an object: declare them with z.object(...)";
+/** What the compiler says about a query schema that can't take an object. */
+export type QueryIsAnObject =
+  "A query string arrives as an object: declare it with z.object(...)";
+/** What the compiler says about a headers schema that can't take an object. */
+export type HeadersAreAnObject =
+  "Headers arrive as an object: declare them with z.object(...)";
+
+/**
+ * `TSchema` when it can accept an object, which path params, a query string
+ * and headers always arrive as; else `TReason`, so a `z.string()` there is an
+ * error that says why instead of a 400 on every request.
+ *
+ * Judged by the schema's input: an object type (not an array) anywhere in it,
+ * or `unknown` / `any`, which `z.unknown()`, `z.any()` and the `z.coerce.*`
+ * schemas take.
+ */
+export type ObjectInputSchema<
+  TSchema extends z.ZodTypeAny,
+  TReason extends string,
+> =
+  unknown extends z.input<TSchema>
+    ? TSchema
+    : [Exclude<Extract<z.input<TSchema>, object>, readonly unknown[]>] extends [
+          never,
+        ]
+      ? TReason
+      : TSchema;
+
+/**
+ * The output type of a zod schema, or `TFallback` when no schema was
+ * declared (`undefined`).
+ */
+export type InferSchemaOr<TSchema, TFallback> = TSchema extends z.ZodTypeAny
+  ? z.infer<TSchema>
+  : TFallback;
+
 type Digit = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 type NumberFromString<TValue extends string> =
   TValue extends `${infer TValueAsNumber extends number}`
     ? TValueAsNumber
     : never;
-type SuccessStatusString = `2${Digit}${Digit}`;
-type ErrorStatusString = `4${Digit}${Digit}`;
-export type SuccessStatusCode = NumberFromString<SuccessStatusString>;
-export type ErrorStatusCode = NumberFromString<ErrorStatusString>;
+
+/** Every status from 200 to 299: what `.response()` may declare. */
+export type SuccessStatusCode = NumberFromString<`2${Digit}${Digit}`>;
+/** Every status from 400 to 499: what `.throws()` may declare and `c.error` take. */
+export type ErrorStatusCode = NumberFromString<`4${Digit}${Digit}`>;
 
 /**
  * Map of success status code -> response payload schema.
@@ -85,6 +129,7 @@ export type RouteThrowsSchemaMap = Record<
   number,
   RouteThrowSchema | RouteThrowsCodeSchemaMap
 >;
+/** What `.throws(...)` declares; the same as {@link RouteThrowsSchemaMap}. */
 export type RouteThrowsSchema = RouteThrowsSchemaMap;
 
 /**
@@ -95,32 +140,35 @@ export type RouteThrowsSchema = RouteThrowsSchemaMap;
  */
 export type RouteStreamSchema = Record<string, z.ZodTypeAny>;
 
-type HasNon2xxKeys<TSchemaMap extends RouteResponseSchemaMap> =
-  Exclude<keyof TSchemaMap & number, SuccessStatusCode> extends never
-    ? false
-    : true;
+/** What the compiler says about a `.response()` status outside 200-299. */
+export type NotASuccessStatus =
+  "A response is 2xx: declare this status with .throws(), or send it as a Response";
+/** What the compiler says about a `.throws()` status outside 400-499. */
+export type NotAnErrorStatus =
+  "Only 4xx statuses can be thrown: a 5xx is always answered with a generic 500";
 
-type HasNon4xxKeys<TSchemaMap extends RouteThrowsSchemaMap> =
-  Exclude<keyof TSchemaMap & number, ErrorStatusCode> extends never
-    ? false
-    : true;
+/**
+ * The argument type of `.response(schema)`: the schema itself, with every
+ * status outside 200-299 turned into {@link NotASuccessStatus}, so a wrong key
+ * is an error that says why.
+ */
+export type RouteResponseSchemaInput<TSchema> = TSchema extends z.ZodTypeAny
+  ? TSchema
+  : {
+      [TStatus in keyof TSchema]: TStatus extends SuccessStatusCode
+        ? TSchema[TStatus]
+        : NotASuccessStatus;
+    };
 
-type Ensure2xxMap<TSchema extends RouteResponseSchema> =
-  TSchema extends z.ZodTypeAny
-    ? TSchema
-    : TSchema extends RouteResponseSchemaMap
-      ? HasNon2xxKeys<TSchema> extends true
-        ? never
-        : TSchema
-      : never;
-
-type Ensure4xxMap<TSchema extends RouteThrowsSchemaMap> =
-  HasNon4xxKeys<TSchema> extends true ? never : TSchema;
-
-export type RouteResponseSchemaInput<TSchema extends RouteResponseSchema> =
-  Ensure2xxMap<TSchema>;
-export type RouteThrowsSchemaInput<TSchema extends RouteThrowsSchemaMap> =
-  Ensure4xxMap<TSchema>;
+/**
+ * The argument type of `.throws(schema)`: the map itself, with every status
+ * outside 400-499 turned into {@link NotAnErrorStatus}.
+ */
+export type RouteThrowsSchemaInput<TSchema> = {
+  [TStatus in keyof TSchema]: TStatus extends ErrorStatusCode
+    ? TSchema[TStatus]
+    : NotAnErrorStatus;
+};
 
 /**
  * Route-level schema contract used by `server.route().schema(...)`.
@@ -199,15 +247,32 @@ export type RouteSchema = {
   files?: FilesConfig;
 };
 
-type InferSchemaValue<TSchema extends z.ZodTypeAny | undefined> =
-  TSchema extends z.ZodTypeAny ? z.infer<TSchema> : unknown;
-
+/**
+ * The payload of a route's success responses: the one schema's output, or
+ * the union of every status's when the route declares a map.
+ */
 export type InferRouteResponsePayload<
   TResponse extends RouteResponseSchema | undefined,
 > = TResponse extends z.ZodTypeAny
   ? z.infer<TResponse>
   : TResponse extends RouteResponseSchemaMap
     ? z.infer<TResponse[keyof TResponse & number]>
+    : unknown;
+
+/**
+ * What a handler may return as is, without `c.response(...)`. The runtime
+ * sends such a value as a 200, so with a map of statuses it's the 200's
+ * payload, and `never` when the map has no 200: any other status goes
+ * through `c.response({ status, data })`. Without `.response(...)`, anything.
+ */
+export type InferImplicitResponsePayload<
+  TResponse extends RouteResponseSchema | undefined,
+> = TResponse extends z.ZodTypeAny
+  ? z.infer<TResponse>
+  : TResponse extends RouteResponseSchemaMap
+    ? 200 extends keyof TResponse
+      ? z.infer<TResponse[200]>
+      : never
     : unknown;
 
 type InferThrowSchemaEntry<
@@ -313,10 +378,16 @@ type InferExplicitResponseOptions<
       headers?: Record<string, string>;
     };
 
-// `TResponse` is a phantom parameter: it isn't read in the body, but it keeps
-// the declared response contract attached to the value for inference.
+/**
+ * The value `c.response(...)` builds; the runtime sends it with its status,
+ * metadata and headers.
+ */
+// `TResponse` is never read: every `ExplicitRouteResponse` is assignable to
+// every other. What a route may send is checked on `c.response(...)`'s
+// argument instead; the parameter only names the contract the value was built
+// for, in hovers.
 export type ExplicitRouteResponse<
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- phantom, see above
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- not read, see above
   TResponse extends RouteResponseSchema | undefined = undefined,
 > = {
   readonly _kind: "explicit_route_response";
@@ -328,6 +399,10 @@ export type ExplicitRouteResponse<
   readonly headers?: Record<string, string>;
 };
 
+/**
+ * `c.json(payload, status?)` in a route handler: a 2xx payload goes out in
+ * the success envelope, any other status as the raw payload.
+ */
 export type TypedJsonResponder<
   TResponse extends RouteResponseSchema | undefined,
 > = TResponse extends RouteResponseSchemaMap
@@ -342,6 +417,10 @@ export type TypedJsonResponder<
       headers?: Record<string, string>,
     ) => Response;
 
+/**
+ * `c.response({ status, data, code?, message?, issues?, headers? })`: a
+ * response with an explicit status, typed by that status's schema.
+ */
 export type TypedRouteResponseFactory<
   TResponse extends RouteResponseSchema | undefined,
 > = (
@@ -355,12 +434,21 @@ export type TypedRouteResponseFactory<
   response: InferExplicitResponseOptions<TResponse>,
 ) => ExplicitRouteResponse<TResponse>;
 
-export type TypedRouteReturnValidator<
+/**
+ * `c.returns(payload)`: returns its argument unchanged. It only makes the
+ * compiler check a value against what the handler may return as is.
+ */
+export type TypedImplicitReturn<
   TResponse extends RouteResponseSchema | undefined,
 > = (
-  payload: InferRouteResponsePayload<TResponse>,
-) => InferRouteResponsePayload<TResponse>;
+  payload: InferImplicitResponsePayload<TResponse>,
+) => InferImplicitResponsePayload<TResponse>;
 
+/**
+ * `c.error({ status, code?, data?, message?, issues?, headers? })`: the
+ * `ApiError` to throw, typed by the declared `throws` (any 4xx when nothing
+ * is declared).
+ */
 export type TypedRouteErrorFactory<
   TThrows extends RouteThrowsSchema | undefined,
 > = (
@@ -400,25 +488,21 @@ type InferStreamContext<TSchema extends RouteSchema> = [
     }
   : {};
 
-export type TypedRouteContext<
-  TSchema extends RouteSchema,
-  TParamsSchema extends RouteParamsSchema | undefined = undefined,
-  TContextExtensions extends object = {},
-> = TypedRouteContextWithParamsValue<
-  TSchema,
-  InferSchemaValue<TParamsSchema>,
-  {},
-  TContextExtensions
->;
-
 /**
- * Lower-level context type that accepts an already-resolved params value
- * (e.g. merged across procedures + route) and a typed `procedures` bag.
+ * The context of a route handler: Hono's, with the validated request
+ * (`c.body`, `c.query`, `c.headers`, `c.params`, `c.file`, `c.files`), the
+ * procedures' contributions, the response and error helpers typed by the
+ * route's schema, and the server's plugin fields.
  *
- * `TypedRouteContext` delegates to this — use this form when you already
- * computed the merged params shape upstream in the builder.
+ * `c.json`, `c.body` and `c.error` replace Hono's members of the same name,
+ * which is why this type isn't assignable to Hono's `Context`.
+ *
+ * @typeParam TSchema The method's schema contract.
+ * @typeParam TParamsValue The validated params, merged across the route and its procedures.
+ * @typeParam TProcedures What the procedures that run on this method contributed.
+ * @typeParam TContextExtensions The plugin fields, refined by the method's effective config.
  */
-export type TypedRouteContextWithParamsValue<
+export type RouteHandlerContext<
   TSchema extends RouteSchema,
   TParamsValue,
   TProcedures extends object = {},
@@ -428,15 +512,15 @@ export type TypedRouteContextWithParamsValue<
     /**
      * Parsed and validated request body.
      */
-    body: InferSchemaValue<TSchema["body"]>;
+    body: InferSchemaOr<TSchema["body"], unknown>;
     /**
      * Parsed and validated query string values.
      */
-    query: InferSchemaValue<TSchema["query"]>;
+    query: InferSchemaOr<TSchema["query"], unknown>;
     /**
      * Parsed and validated request headers.
      */
-    headers: InferSchemaValue<TSchema["headers"]>;
+    headers: InferSchemaOr<TSchema["headers"], unknown>;
     /**
      * Parsed and validated route params from dynamic path segments.
      */
@@ -447,13 +531,14 @@ export type TypedRouteContextWithParamsValue<
      */
     procedures: TProcedures;
     /**
-     * Sends JSON response payloads constrained by `response` schema.
+     * Sends a JSON response; a 2xx payload goes out in the success envelope.
      */
     json: TypedJsonResponder<TSchema["response"]>;
     /**
-     * Type-check helper for implicit return payloads.
+     * Returns its argument: checks a value against what the handler may
+     * return as is.
      */
-    returns: TypedRouteReturnValidator<TSchema["response"]>;
+    returns: TypedImplicitReturn<TSchema["response"]>;
     /**
      * Creates explicit typed responses with metadata (`code`, `message`, `issues`).
      */

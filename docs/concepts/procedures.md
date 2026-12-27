@@ -76,8 +76,8 @@ The procedure's params schema is **merged with the route's params** at
 request time. Both contribute keys to `c.params`. If the route and the
 procedure declare the same key, the route's schema wins for that key.
 
-The procedure's handler sees the **merged** params shape on `c.params`. So
-do route handlers _and_ any other procedures attached after this one.
+At runtime the procedure's handler gets the **merged** params on
+`c.params`, as the route handler does; its type shows the keys it declared.
 
 Use `.params(...)` when a procedure is genuinely portable across routes
 that share a param naming convention (e.g. `userId` everywhere). When
@@ -97,12 +97,12 @@ for a status that the route and a procedure both declare.
 
 ### What the handler must return
 
-An **object** — its keys become the typed `c.procedures.<name>` properties.
-The `<name>` is automatically the procedure's own variable name in module
-scope, derived from how the factory is invoked (see the next section).
+An **object** — its keys become the typed `c.procedures.<name>` properties:
+`return { user }` gives `c.procedures.user`, and
+`return { org, role }` gives `c.procedures.org` and `c.procedures.role`.
 
-If you don't need to contribute anything to `c.procedures`, return `{}`.
-The procedure still runs (useful for side effects + guards).
+If you don't need to contribute anything to `c.procedures`, return nothing
+(or `{}`). The procedure still runs (useful for side effects + guards).
 
 ---
 
@@ -113,23 +113,25 @@ import { userProcedure } from "../../procedures/user.js";
 
 server
   .route()
-  .procedure(userProcedure())                              // default config
   .procedure(userProcedure({ skipOwnershipCheck: true }),  // typed config
-             { applyOnMethods: ["get"] })                  // limit to GET
-  .params(z.object({ userId: z.coerce.number() }))
+             { applyOnMethods: ["get"] })                  // anyone may read
+  .procedure(userProcedure(),                              // default config
+             { applyOnMethods: ["patch"] })                // only the owner may edit
   .get()
-    .handle(async (c) => {
-      // c.procedures.user.user — typed: { id, ... }, not undefined
-      return c.procedures.user.user;
+    .handle((c) => {
+      // c.procedures.user — typed: { id, ... }, not undefined
+      return c.procedures.user;
     })
   .patch()
     .body(UpdateUserSchema)
     .handle(async (c) => {
-      // Same procedure ran with skipOwnershipCheck=false here (the second
-      // attachment was scoped to GET only).
-      return updateUser(c.procedures.user.user, c.body);
+      // The second attachment ran here, with the ownership check.
+      return updateUser(c.procedures.user, c.body);
     });
 ```
+
+The route needs no `.params(...)` of its own: the procedure's `userId` is
+part of every method's params.
 
 A few rules:
 
@@ -144,31 +146,31 @@ A few rules:
 ### Order
 
 Procedures run in attachment order, after validation, before the route
-handler. Their return values are merged onto `c.procedures` as they run,
-so a later procedure can read an earlier one's contribution:
+handler. Their return values are merged onto `c.procedures` as they run:
 
 ```ts
-.procedure(authzProcedure())          // contributes c.procedures.authz.scopes
-.procedure(billingProcedure(), {      // can read c.procedures.authz inside its handler
+.procedure(authzProcedure())          // contributes c.procedures.authz
+.procedure(billingProcedure(), {      // runs after it, on POST only
   applyOnMethods: ["post"],
 })
 ```
 
-This is the standard pattern for "load a resource, then act on it with
-context from another loader" — each step lands on `c.procedures` and is
-visible to everything that comes after.
+At runtime a later procedure's `c.procedures` already holds what the earlier
+ones returned, but its type doesn't have `c.procedures`: a procedure is
+defined once, without knowing what runs before it on each route. Give it what
+it needs through its config or its own lookup, and combine the results in the
+route handler.
 
 ---
 
 ## How params merge in detail
 
-When the request lands:
-
-1. The route's `.params(...)` schema parses URL params first.
-2. Each attached procedure that declared `.params(...)` parses the same
-   raw URL params with its own schema.
-3. The results are merged into a single `c.params` object — route values
-   take precedence for shared keys.
+When the route registers, the params schemas are merged into one object
+schema: every attached procedure's, in attachment order, then the route's,
+each replacing the keys an earlier one declared. When the request lands, the
+URL params are parsed once against it, into a single `c.params` object, so
+for a shared key the route's schema decides. Mixed sources must all be
+`z.object(...)` schemas.
 
 Two reasons this matters:
 
@@ -177,8 +179,10 @@ Two reasons this matters:
 - A route can override a procedure's parsing rule for a shared key
   (e.g. allow a wider numeric range than the procedure's stricter parser).
 
-The merged shape is also visible to the procedure's _own_ handler — so the
-procedure sees the route's contributions too, not just its own slice.
+The merged result is what the procedure's _own_ handler gets at runtime, so
+a key the route redeclares reaches the procedure as the route's schema parsed
+it. The procedure's type still shows its own schema's version of the key:
+keep the two compatible.
 
 ---
 
@@ -197,10 +201,12 @@ This is what lets a procedure like `userProcedure` above reach into
 `c.auth.data.user.id` without a null check — the refinement has already
 narrowed the type.
 
-If a route opts out of a refinement at its config level
-(`.config({ authentication: { required: false } })`), the procedure
-attached to that route also loses the narrowing for that route's lifecycle
-— which is the honest behavior.
+The narrowing comes from the server's default config, because a procedure is
+typed once, where it's defined. A route that opts out
+(`.config({ authentication: { required: false } })`) still runs the
+procedure, now with `c.auth.data` possibly `undefined` at runtime, although
+the procedure's type says otherwise. A procedure meant for such routes
+checks `c.auth.authenticated` or `c.auth.data` itself.
 
 ---
 
@@ -226,8 +232,7 @@ export const postProcedure = server
 server
   .route()
   .procedure(postProcedure())
-  .params(z.object({ postId: z.coerce.number() }))
-  .patch().body(EditSchema).handle((c) => updatePost(c.procedures.post.post, c.body));
+  .patch().body(EditSchema).handle((c) => updatePost(c.procedures.post, c.body));
 ```
 
 ### Feature-flag gate
@@ -272,8 +277,8 @@ export const orgProcedure = server
 // usage
 .procedure(orgProcedure())
 .get().handle((c) => ({
-  org: c.procedures.org.org,
-  role: c.procedures.org.role,
+  org: c.procedures.org,
+  role: c.procedures.role,
 }));
 ```
 

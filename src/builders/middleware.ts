@@ -53,7 +53,7 @@ import type {
  * ```
  */
 export interface MiddlewareBuilderStage<
-  TBaseContext extends object = {},
+  TContextExtensions extends object = {},
   TContextRefinementRules extends ContextRefinementRule = never,
   TDefaultRouteConfig extends object = {},
   TThrowsSchema extends RouteThrowsSchema | undefined = undefined,
@@ -70,7 +70,7 @@ export interface MiddlewareBuilderStage<
   describe(
     description: string,
   ): MiddlewareBuilderStage<
-    TBaseContext,
+    TContextExtensions,
     TContextRefinementRules,
     TDefaultRouteConfig,
     TThrowsSchema
@@ -104,7 +104,7 @@ export interface MiddlewareBuilderStage<
   throws<TNextThrowsSchema extends RouteThrowsSchemaMap>(
     schema: TNextThrowsSchema & RouteThrowsSchemaInput<TNextThrowsSchema>,
   ): MiddlewareBuilderStage<
-    TBaseContext,
+    TContextExtensions,
     TContextRefinementRules,
     TDefaultRouteConfig,
     TNextThrowsSchema
@@ -114,8 +114,9 @@ export interface MiddlewareBuilderStage<
    * Finalizes the middleware with its request-time handler.
    *
    * The handler receives `(c, next)`:
-   * - `c` is a typed Hono context with plugin-contributed extensions
-   *   (e.g. `c.auth`) and any default-config refinements applied.
+   * - `c` is Hono's context with plugin-contributed extensions (e.g.
+   *   `c.auth`) and any default-config refinements applied; it can be passed
+   *   to Hono helpers such as `getCookie(c)`.
    * - `c.error({...})` is the typed `ApiError` factory; throw what it returns.
    *   Takes what `.throws(...)` declares, or any 4xx when nothing is declared.
    * - `next()` returns a `Promise<Response>` — `await`-ing it runs the rest
@@ -137,7 +138,7 @@ export interface MiddlewareBuilderStage<
    */
   handle(
     handler: MiddlewareHandler<
-      TBaseContext,
+      TContextExtensions,
       TContextRefinementRules,
       TDefaultRouteConfig,
       TThrowsSchema
@@ -146,20 +147,18 @@ export interface MiddlewareBuilderStage<
 }
 
 /**
- * Creates a fresh middleware builder.
- *
- * Internal-ish — `server.middleware()` calls this to wire the registration
- * callback to the current middleware file. Callers building custom
- * integrations can use this factory directly with their own `register` function.
+ * Creates a fresh middleware builder whose `.handle()` passes the definition
+ * to `register`. `server.middleware()` calls it with a callback that scopes
+ * the middleware to the directory of the file being loaded.
  */
 export function createMiddlewareBuilder<
-  TBaseContext extends object = {},
+  TContextExtensions extends object = {},
   TContextRefinementRules extends ContextRefinementRule = never,
   TDefaultRouteConfig extends object = {},
 >(
   register: MiddlewareRegistration,
 ): MiddlewareBuilderStage<
-  TBaseContext,
+  TContextExtensions,
   TContextRefinementRules,
   TDefaultRouteConfig
 > {
@@ -167,7 +166,7 @@ export function createMiddlewareBuilder<
   let throws: RouteThrowsSchema | undefined;
 
   const builder: MiddlewareBuilderStage<
-    TBaseContext,
+    TContextExtensions,
     TContextRefinementRules,
     TDefaultRouteConfig
   > = {
@@ -181,7 +180,7 @@ export function createMiddlewareBuilder<
       throws = schema;
       // The same object: only the type of `c.error` in `.handle()` changes.
       return builder as unknown as MiddlewareBuilderStage<
-        TBaseContext,
+        TContextExtensions,
         TContextRefinementRules,
         TDefaultRouteConfig,
         TNextThrowsSchema

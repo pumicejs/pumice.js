@@ -61,7 +61,14 @@ export type RouteIdempotencyConfig = {
 export type IdempotencyRouteConfigExtension = {
   /**
    * Whether the route honors the `Idempotency-Key` header. `true` is
-   * `{ required: false }`. Applies to POST, PUT, PATCH and DELETE.
+   * `{ required: false }`. Applies to POST, PUT, PATCH and DELETE: turning it
+   * on in a GET or OPTIONS method's own `.config()` is a compile error.
    */
   idempotency?: boolean | RouteIdempotencyConfig;
 };
+
+declare module "../../types/config.js" {
+  interface WriteOnlyRouteConfigKeys {
+    idempotency: "Idempotency applies to POST, PUT, PATCH and DELETE: repeating a GET or OPTIONS request is already harmless";
+  }
+}

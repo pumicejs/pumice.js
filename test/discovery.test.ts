@@ -12,21 +12,15 @@ describe("route discovery", () => {
     expect((await call(server, "/ok")).body.data).toBe("ok");
   });
 
-  it.fails(
-    "doesn't import files outside <rootDir>/<basePath> when a parent directory is called routes (REVIEW §1.3)",
-    async () => {
-      await server.load();
-      expect(imported).not.toContain("lib/worker.ts");
-    },
-  );
+  it("doesn't import files outside <rootDir>/<basePath> when a parent directory is called routes (REVIEW §1.3)", async () => {
+    await server.load();
+    expect(imported).not.toContain("lib/worker.ts");
+  });
 
-  it.fails(
-    "doesn't import test files that sit next to routes (REVIEW §1.3)",
-    async () => {
-      await server.load();
-      expect(imported).not.toContain("routes/ok/route.spec.ts");
-    },
-  );
+  it("doesn't import test files that sit next to routes (REVIEW §1.3)", async () => {
+    await server.load();
+    expect(imported).not.toContain("routes/ok/route.spec.ts");
+  });
 
   it("throws when route() is called outside discovery", () => {
     const standalone = new Server({ rootDir: "/nonexistent" });
@@ -41,13 +35,10 @@ describe("route discovery", () => {
     ).toThrow(/only be called while middleware files are being loaded/);
   });
 
-  it.fails(
-    "applies a plugin registered after load() or refuses it (REVIEW §1.12)",
-    async () => {
-      await server.load();
-      expect(() =>
-        server.use({ apply: () => {} } as Parameters<typeof server.use>[0]),
-      ).toThrow();
-    },
-  );
+  it("applies a plugin registered after load() or refuses it (REVIEW §1.12)", async () => {
+    await server.load();
+    expect(() =>
+      server.use({ apply: () => {} } as Parameters<typeof server.use>[0]),
+    ).toThrow();
+  });
 });

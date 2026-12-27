@@ -54,9 +54,10 @@ overridden / default fields.
 
 ```ts
 ClientGenerationPlugin({
-  authenticator: async (c) => {
-    const token = c.req.header("x-internal-token");
-    return token === process.env.CLIENT_GEN_TOKEN
+  authenticator: (c) => {
+    // Unset, the token would equal a missing header: lock the manifest instead.
+    const token = process.env.CLIENT_GEN_TOKEN;
+    return token && c.req.header("x-internal-token") === token
       ? { allow: true }
       : { allow: false, status: 401, code: "UNAUTHORIZED" };
   },
@@ -246,9 +247,11 @@ JSON-serialized as strings (since JSON has no `BigInt`).
 ### Internal-only manifest (allowlist token)
 
 ```ts
+const codegenToken = process.env.CODEGEN_TOKEN;
+
 ClientGenerationPlugin({
-  authenticator: async (c) =>
-    c.req.header("x-codegen-token") === process.env.CODEGEN_TOKEN
+  authenticator: (c) =>
+    codegenToken && c.req.header("x-codegen-token") === codegenToken
       ? { allow: true }
       : { allow: false, status: 401 },
 });
@@ -271,13 +274,15 @@ aren't surfaced in the generated client library.
 
 ```ts
 import { server } from "../src/server.js";
-import { server as built } from "../src/index.js";
 
-// .listen() is what triggers route discovery, so test setups need to
-// either call listen() or use a separate routine that walks the same tree.
+// load() discovers the route files without listening on a port.
+await server.load();
 const manifest = server.getClientManifest();
 expect(manifest.routes.find((r) => r.path === "/users/:id")?.methods.get).toBeDefined();
 ```
+
+`getClientManifest()` includes the routes with `exposeClient: false`; only
+the endpoint leaves them out.
 
 ---
 

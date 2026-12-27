@@ -11,10 +11,14 @@ import { filePathToUrlPath } from "../src/parser.js";
 import { mergeRouteConfig } from "../src/config/routes.js";
 import { RATELIMIT_ALGORITHMS } from "../src/plugins/ratelimit/algorithms.js";
 import { ApiError, getStatusMessage } from "../src/errors/api.js";
-import { enforceBodyLimit, resolveBodyLimit } from "../src/http/body-limit.js";
+import {
+  enforceBodyLimit,
+  MULTIPART_ALLOWANCE,
+  resolveBodyLimit,
+} from "../src/http/body-limit.js";
 import { createRouteBuilder } from "../src/builders/route.js";
 import { isCertainlySync, parseWithSchema } from "../src/schema/parse.js";
-import { validateRouteRequest } from "../src/schema/runtime.js";
+import { validateRouteRequest } from "../src/schema/request.js";
 import { memoizeByObject } from "../src/utils/memoize.js";
 
 /** Runs `use` with the context Hono makes for `request` on `/:n`. */
@@ -78,14 +82,14 @@ describe("resolveBodyLimit", () => {
   });
   it("raises the default to what declared uploads need", () => {
     expect(resolveBodyLimit({}, { file: { maxSize: 5 * MiB } })).toBe(
-      5 * MiB + 64 * 1024,
+      5 * MiB + MULTIPART_ALLOWANCE,
     );
     expect(resolveBodyLimit({}, { files: { maxSize: MiB, maxCount: 3 } })).toBe(
-      3 * MiB + 64 * 1024,
+      3 * MiB + MULTIPART_ALLOWANCE,
     );
     expect(
       resolveBodyLimit({}, { files: { totalMaxSize: 2 * MiB, maxSize: 9 } }),
-    ).toBe(2 * MiB + 64 * 1024);
+    ).toBe(2 * MiB + MULTIPART_ALLOWANCE);
     expect(resolveBodyLimit({}, { file: { maxSize: 10 } })).toBe(MiB);
   });
 });
@@ -397,8 +401,24 @@ describe("route builder chain", () => {
     ).toThrow("GET routes cannot define a request body schema.");
   });
 
+  // The stage types refuse these chains, so each test erases them the way a
+  // JavaScript caller would.
+  type LooseUploads = {
+    file(config: object): LooseUploads;
+    files(config: object): LooseUploads;
+    schema(patch: object): LooseUploads;
+  };
+  const post = () => builder().post() as unknown as LooseUploads;
+
   it("refuses file and files on one route", () => {
-    expect(() => builder().post().file({}).files({})).toThrow(/choose one/);
+    expect(() => post().file({}).files({})).toThrow(/choose one/);
+    expect(() => post().files({}).file({})).toThrow(/choose one/);
+  });
+
+  it("refuses file and files on one route across .schema() calls", () => {
+    expect(() => post().file({}).schema({ files: {} })).toThrow(/choose one/);
+    expect(() => post().files({}).schema({ file: {} })).toThrow(/choose one/);
+    expect(() => post().schema({ file: {} }).files({})).toThrow(/choose one/);
   });
 
   it("requires an HTTP method before describe() and handle()", () => {

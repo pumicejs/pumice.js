@@ -1,8 +1,14 @@
+/**
+ * The client manifest (`/@client`, and the base of `/@docs`): every route's
+ * contract as JSON, collected as routes register and built on request. Its
+ * shape is a contract with the client and docs repositories
+ * (`docs/development/contract.md`).
+ */
 import { readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mergeRouteConfig } from "./config/routes.js";
-import { resolveBodyLimit } from "./http/body-limit.js";
+import type { RouteSettings } from "./config/routes.js";
+import { toPosixPath } from "./parser.js";
 import type { RouteConfig } from "./types/config.js";
 import type { AllowedFileType } from "./types/file.js";
 import type { RouteBeforeValidationHook, RouteMethod } from "./types/route.js";
@@ -21,11 +27,28 @@ import {
   isZodVoidSchema,
 } from "./schema/guards.js";
 import {
+  DEFAULT_FILE_FIELD_NAME,
+  DEFAULT_FILES_FIELD_NAME,
+} from "./schema/multipart.js";
+import {
   MODEL_REF_PREFIX,
   reachableRefs,
   zodToSerializableJsonSchema,
   type ManifestModels,
 } from "./schema/json-schema.js";
+
+/**
+ * The fields of `fields` that are set, so an unset one is absent, as the
+ * manifest's optional fields are, rather than `undefined`.
+ */
+function definedFields<TFields extends Record<string, unknown>>(
+  fields: TFields,
+): { [TKey in keyof TFields]?: Exclude<TFields[TKey], undefined> } {
+  // Only the `undefined` values are dropped, which is what the type says.
+  return Object.fromEntries(
+    Object.entries(fields).filter(([, value]) => value !== undefined),
+  ) as { [TKey in keyof TFields]?: Exclude<TFields[TKey], undefined> };
+}
 
 function serializeThrowStatusEntry(
   entry: unknown,
@@ -41,15 +64,13 @@ function serializeThrowStatusEntry(
   if (isThrowDescriptor(entry)) {
     return {
       kind: "descriptor",
-      message: entry.message,
-      data:
-        entry.data !== undefined
-          ? zodToSerializableJsonSchema(entry.data, models, "output")
-          : undefined,
-      issues:
-        entry.issues !== undefined
-          ? zodToSerializableJsonSchema(entry.issues, models, "output")
-          : undefined,
+      ...(entry.message !== undefined && { message: entry.message }),
+      ...(entry.data !== undefined && {
+        data: zodToSerializableJsonSchema(entry.data, models, "output"),
+      }),
+      ...(entry.issues !== undefined && {
+        issues: zodToSerializableJsonSchema(entry.issues, models, "output"),
+      }),
     };
   }
 
@@ -147,23 +168,26 @@ function serializeRouteSchema(
     result.throws = serializeThrows(schema.throws, models);
   }
   if (schema.file !== undefined) {
+    const { maxSize, minSize, allowedTypes } = schema.file;
     result.file = {
-      fieldName: schema.file.fieldName ?? "file",
-      maxSize: schema.file.maxSize,
-      minSize: schema.file.minSize,
-      allowedTypes: schema.file.allowedTypes,
+      fieldName: schema.file.fieldName ?? DEFAULT_FILE_FIELD_NAME,
+      ...definedFields({ maxSize, minSize, allowedTypes }),
       required: schema.file.required ?? true,
     };
   }
   if (schema.files !== undefined) {
+    const { maxSize, minSize, totalMaxSize, allowedTypes, minCount, maxCount } =
+      schema.files;
     result.files = {
-      fieldName: schema.files.fieldName ?? "files",
-      maxSize: schema.files.maxSize,
-      minSize: schema.files.minSize,
-      totalMaxSize: schema.files.totalMaxSize,
-      allowedTypes: schema.files.allowedTypes,
-      minCount: schema.files.minCount,
-      maxCount: schema.files.maxCount,
+      fieldName: schema.files.fieldName ?? DEFAULT_FILES_FIELD_NAME,
+      ...definedFields({
+        maxSize,
+        minSize,
+        totalMaxSize,
+        allowedTypes,
+        minCount,
+        maxCount,
+      }),
     };
   }
 
@@ -191,19 +215,6 @@ export const CLIENT_MANIFEST_METHOD_ORDER: readonly RouteMethod[] = [
   "options",
   "any",
 ];
-
-function orderManifestMethods<T>(
-  methods: Partial<Record<RouteMethod, T>>,
-): Partial<Record<RouteMethod, T>> {
-  const ordered: Partial<Record<RouteMethod, T>> = {};
-  for (const method of CLIENT_MANIFEST_METHOD_ORDER) {
-    const entry = methods[method];
-    if (entry !== undefined) {
-      ordered[method] = entry;
-    }
-  }
-  return ordered;
-}
 
 /** Route registration fields needed to build the client manifest (no handler). */
 export type RouteManifestSource = {
@@ -315,8 +326,27 @@ export type ClientManifestRoute = {
   methods: Partial<Record<RouteMethod, ClientManifestMethod>>;
 };
 
-/** Mutable map keyed by URL path while routes are registered. */
+/** A manifest's routes by URL path. */
 export type ClientManifestRoutesByPath = Map<string, ClientManifestRoute>;
+
+/**
+ * A method as registered: its manifest entry, but with the settings it runs
+ * with in place of `effectiveConfig`, which depends on the server's defaults
+ * when the manifest is built.
+ */
+type RegisteredManifestMethod = Omit<
+  ClientManifestMethod,
+  "effectiveConfig"
+> & {
+  settings: (defaults: RouteConfig<object>) => RouteSettings;
+};
+
+type RegisteredManifestRoute = Omit<ClientManifestRoute, "methods"> & {
+  methods: Partial<Record<RouteMethod, RegisteredManifestMethod>>;
+};
+
+/** The routes registered so far, by URL path, for {@link finalizeClientManifest}. */
+export type RegisteredManifestRoutes = Map<string, RegisteredManifestRoute>;
 
 export type ClientManifestFramework = {
   name: string;
@@ -349,7 +379,8 @@ export type ClientManifest = {
 
 let cachedFramework: ClientManifestFramework | undefined;
 
-export function getServerFrameworkMetadata(): ClientManifestFramework {
+/** The name and version of this package, read once from its package.json. */
+function getServerFrameworkMetadata(): ClientManifestFramework {
   if (cachedFramework) {
     return cachedFramework;
   }
@@ -360,6 +391,7 @@ export function getServerFrameworkMetadata(): ClientManifestFramework {
     "package.json",
   );
   const raw = readFileSync(packageJsonPath, "utf8");
+  // Only the two fields are read, and each is checked for absence.
   const pkg = JSON.parse(raw) as { name?: string; version?: string };
   cachedFramework = {
     name: pkg.name ?? "pumice.js",
@@ -368,121 +400,130 @@ export function getServerFrameworkMetadata(): ClientManifestFramework {
   return cachedFramework;
 }
 
+/**
+ * A JSON copy of `value`: what the manifest sends, without what JSON can't
+ * hold (functions in a config, `undefined`), and detached from the routes'
+ * own objects.
+ */
+function jsonCopy<TValue>(value: TValue): TValue {
+  // A JSON round trip of a JSON-shaped value is that shape.
+  return JSON.parse(JSON.stringify(value)) as TValue;
+}
+
+/**
+ * Records one route method for the manifest: its schemas serialized now,
+ * against the declared models, and its config once the manifest is built.
+ * The first method registered for a path gives it its file and params.
+ */
 export function appendClientManifestRoute(
-  routesByPath: ClientManifestRoutesByPath,
+  routesByPath: RegisteredManifestRoutes,
   options: {
     rootDirPath: string;
     routeFilePath: string;
     urlPath: string;
-    defaultRouteConfig: RouteConfig<object>;
     definition: RouteManifestSource;
+    /** The settings the route runs with, the pipeline's own. */
+    settings: (defaults: RouteConfig<object>) => RouteSettings;
     models: ManifestModels;
   },
 ): void {
-  const {
-    rootDirPath,
-    routeFilePath,
-    urlPath,
-    defaultRouteConfig,
-    definition,
-    models,
-  } = options;
+  const { rootDirPath, routeFilePath, urlPath, definition, settings, models } =
+    options;
 
-  const routeLevelConfig = (definition.config ?? {}) as Record<string, unknown>;
-  const effectiveConfig = mergeRouteConfig(
-    defaultRouteConfig,
-    definition.config,
-  ) as Record<string, unknown>;
-  if (definition.method !== "get") {
-    // The limit that actually applies, including the 1 MiB default and the
-    // raise for declared uploads, so clients and docs can state it.
-    effectiveConfig.bodyLimit = resolveBodyLimit(
-      effectiveConfig,
-      definition.schema,
-    );
-  }
-
-  const methodEntry: ClientManifestMethod = {
-    descriptor: definition.description,
-    effectiveConfig: JSON.parse(JSON.stringify(effectiveConfig)) as Record<
-      string,
-      unknown
-    >,
+  const schema = serializeRouteSchema(definition.schema, models);
+  const methodEntry: RegisteredManifestMethod = {
+    ...(definition.description !== undefined && {
+      descriptor: definition.description,
+    }),
+    settings,
     beforeValidationHooksCount: definition.beforeValidationHooks?.length ?? 0,
-    schema: serializeRouteSchema(definition.schema, models),
+    ...(schema !== undefined && { schema }),
   };
-
-  const relativeRouteFile = relative(rootDirPath, routeFilePath).replaceAll(
-    "\\",
-    "/",
-  );
 
   let routeEntry = routesByPath.get(urlPath);
   if (!routeEntry) {
+    const params = serializeRouteParams(definition.params, models);
     routeEntry = {
       path: urlPath,
-      routeFile: relativeRouteFile,
-      routeLevelConfig: JSON.parse(JSON.stringify(routeLevelConfig)) as Record<
-        string,
-        unknown
-      >,
-      params: serializeRouteParams(definition.params, models),
+      routeFile: toPosixPath(relative(rootDirPath, routeFilePath)),
+      routeLevelConfig: jsonCopy({ ...definition.config }),
+      ...(params !== undefined && { params }),
       methods: {},
     };
     routesByPath.set(urlPath, routeEntry);
   } else if (routeEntry.params === undefined) {
-    routeEntry.params = serializeRouteParams(definition.params, models);
+    const params = serializeRouteParams(definition.params, models);
+    if (params !== undefined) {
+      routeEntry.params = params;
+    }
   }
 
   routeEntry.methods[definition.method] = methodEntry;
 }
 
-export type FinalizeClientManifestOptions = {
-  listeningSince?: string;
-};
-
-function buildManifestMeta(
-  options: FinalizeClientManifestOptions,
-): ClientManifestMeta {
+/**
+ * A method's config as the manifest states it: merged with the defaults and,
+ * for a method that takes a body, with the limit that actually applies (the
+ * 1 MiB default, or the raise for declared uploads), so clients and docs can
+ * state it.
+ */
+function manifestMethod(
+  method: RouteMethod,
+  entry: RegisteredManifestMethod,
+  defaults: RouteConfig<object>,
+): ClientManifestMethod {
+  const { descriptor, beforeValidationHooksCount, schema } = entry;
+  const { config, bodyLimit } = entry.settings(defaults);
+  // In the manifest's key order, which the contract fixtures pin.
   return {
-    generatedAt: new Date().toISOString(),
-    listeningSince: options.listeningSince,
-    framework: getServerFrameworkMetadata(),
+    ...(descriptor !== undefined && { descriptor }),
+    effectiveConfig:
+      method === "get" ? { ...config } : { ...config, bodyLimit },
+    beforeValidationHooksCount,
+    ...(schema !== undefined && { schema }),
   };
 }
 
+export type FinalizeClientManifestOptions = {
+  listeningSince?: string | undefined;
+};
+
+/**
+ * The manifest of the routes registered so far, under the server's defaults
+ * as they are now: routes sorted by path, methods in
+ * {@link CLIENT_MANIFEST_METHOD_ORDER}, every declared model. A fresh copy
+ * each time, so a caller may change it.
+ */
 export function finalizeClientManifest(
   defaultRouteConfig: RouteConfig<object>,
-  routesByPath: ReadonlyMap<string, ClientManifestRoute>,
+  routesByPath: ReadonlyMap<string, RegisteredManifestRoute>,
   models: Record<string, ClientManifestJsonSchema>,
   options: FinalizeClientManifestOptions = {},
 ): ClientManifest {
   const routes = [...routesByPath.values()]
     .sort((a, b) => a.path.localeCompare(b.path))
-    .map((route) => ({
-      path: route.path,
-      routeFile: route.routeFile,
-      routeLevelConfig: JSON.parse(
-        JSON.stringify(route.routeLevelConfig),
-      ) as Record<string, unknown>,
-      params: route.params,
-      methods: orderManifestMethods(
-        JSON.parse(JSON.stringify(route.methods)) as Partial<
-          Record<RouteMethod, ClientManifestMethod>
-        >,
-      ),
-    }));
+    .map(({ methods, ...route }): ClientManifestRoute => {
+      const built: Partial<Record<RouteMethod, ClientManifestMethod>> = {};
+      for (const method of CLIENT_MANIFEST_METHOD_ORDER) {
+        const entry = methods[method];
+        if (entry !== undefined) {
+          built[method] = manifestMethod(method, entry, defaultRouteConfig);
+        }
+      }
+      return jsonCopy({ ...route, methods: built });
+    });
 
   return {
     version: 4,
-    meta: buildManifestMeta(options),
-    defaultRouteConfig: JSON.parse(
-      JSON.stringify(defaultRouteConfig ?? {}),
-    ) as Record<string, unknown>,
-    models: JSON.parse(JSON.stringify(models)) as Record<
-      string,
-      ClientManifestJsonSchema
-    >,
+    meta: {
+      generatedAt: new Date().toISOString(),
+      ...(options.listeningSince !== undefined && {
+        listeningSince: options.listeningSince,
+      }),
+      framework: getServerFrameworkMetadata(),
+    },
+    defaultRouteConfig: jsonCopy({ ...defaultRouteConfig }),
+    models: jsonCopy(models),
     routes,
   };
 }

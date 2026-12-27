@@ -222,18 +222,21 @@ server
     });
 ```
 
-### Combining `.file(...)` and `.files(...)` on the same route
+### One of `.file(...)` and `.files(...)` per route
 
-You can declare both, with different field names:
+A route takes one upload contract. Declaring both is a compile error, and the
+route refuses to register if the types are bypassed:
 
 ```ts
-.file({ fieldName: "thumbnail" })
-.files({ fieldName: "attachments", maxCount: 5 })
-.handle((c) => ({
-  thumbnail: c.file.name,
-  attachments: c.files.map((f) => f.name),
-}));
+server
+  .route()
+  .post()
+  .file({ fieldName: "thumbnail" })
+  .files({ fieldName: "attachments", maxCount: 5 }); // ✗ keep .file(...) or .files(...)
 ```
+
+To take a thumbnail and attachments, give each its own route, or take them
+all with `.files(...)` and tell them apart by name or type in the handler.
 
 ---
 

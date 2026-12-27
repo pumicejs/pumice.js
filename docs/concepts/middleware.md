@@ -87,13 +87,20 @@ Middleware runs **after** plugin-contributed hooks but **before** route
 validation and procedures. So `c` has:
 
 - What Hono's `Context` normally provides (`c.req`, `c.res`, `c.header`,
-  etc.), except `c.json` and `c.body`, which the types leave out.
+  etc.). `c` is a Hono `Context`, so it can be passed to Hono's helpers
+  (`getCookie(c)`) and to your own `(c: Context) => ...` functions.
+  `c.json` and `c.body` are typed `never`: they'd send a body past the
+  envelope, so throw `c.error(...)` or return a `Response` instead.
 - `c.error(...)`, typed by the middleware's `.throws(...)`.
 - Plugin context fields registered by plugins that hook in before
   middleware (e.g. `c.auth` from `AuthenticationPlugin`'s hook at
   order `-1000`).
-- Plugin context refinements appropriate for the matched route — same as
-  in handlers.
+- Plugin context refinements for the **server's default** route config. A
+  middleware runs for every route in its directory, so a route's own config
+  doesn't refine its types: with `authentication.required: true` as the
+  default, `c.auth.data` is typed present, but a route under the middleware
+  that opts out with `required: false` lets anonymous requests through to
+  it. A middleware above such routes checks `c.auth.authenticated` itself.
 
 It does **not** have `c.body` / `c.query` / `c.params` parsed by the
 route schema yet. That happens later in the pipeline.

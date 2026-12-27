@@ -33,7 +33,8 @@ per matched route pattern**. Override per route with
 
 ## Identity
 
-- Factory: `RatelimitPlugin(options)`
+- Factory: `RatelimitPlugin<TContext>(options)`; `TContext` is optional, see
+  [Typed callbacks](#typed-callbacks)
 - Id: `"pumice.js/ratelimit"`
 - `unique: true` — registering twice throws.
 
@@ -46,15 +47,20 @@ per matched route pattern**. Override per route with
 | `store` | `RatelimitStore` | `new InMemoryRatelimitStore()` | Persistence layer; swap for Redis-backed in distributed setups |
 | `defaultAlgorithm` | `"fixed-window" \| "sliding-window" \| "token-bucket" \| "leaky-bucket"` | `"fixed-window"` | Algorithm used when a rule doesn't specify one |
 | `trustProxy` | `boolean \| number` | `false` | Which `X-Forwarded-For` entries the `"ip"` scope part believes. `false`: none, the socket address is the client. A number `n`: `n` proxies you run append to the header, so the client is the `n`-th entry from the right. `true`: the leftmost entry (only when your proxy overwrites the header) |
-| `clientIp` | `(c: Context) => string \| undefined` | socket address / `trustProxy` | Custom client-IP resolver for the `"ip"` scope part, e.g. `cf-connecting-ip` behind Cloudflare. Requests whose address is unknown share one bucket |
-| `userId` | `(c: Context) => string \| undefined \| Promise<...>` | `c.auth?.data?.user?.id` | Custom user-id resolver used by the `"user"` scope part |
+| `clientIp` | `(c) => string \| undefined` | socket address / `trustProxy` | Custom client-IP resolver for the `"ip"` scope part, e.g. `cf-connecting-ip` behind Cloudflare. Requests whose address is unknown share one bucket |
+| `userId` | `(c) => string \| undefined \| Promise<...>` | `c.auth?.data?.user?.id` | Custom user-id resolver used by the `"user"` scope part |
 | `hookOrder` | `number` | `-500` | Pre-validation hook order. Default places this after `AuthenticationPlugin` (`-1000`) so dynamic callbacks can read `c.auth` |
 | `headers` | `"standard" \| "legacy" \| "both" \| false` | `"standard"` | Which informational headers to emit. `Retry-After` is always emitted on 429. |
-| `onLimitReached` | `(c, info) => Response \| Promise<Response>` | 429 JSON envelope with `code: "RATE_LIMITED"` | Custom rejection response |
+| `onLimitReached` | `(c, info) => Response \| Promise<Response>` | 429 JSON envelope with `code: "RATE_LIMITED"`, or `"RATE_LIMIT_BLOCKED"` while the bucket is blocked | Custom rejection response; `Retry-After` is added when it has none |
 
 ### Headers
 
-| Mode | Headers emitted on every response |
+Every response of a route with an active rule carries them: successes,
+validation errors, errors a handler throws, and the 429. On a 429 they
+describe the rule that refused the request; otherwise the most restrictive
+rule.
+
+| Mode | Headers emitted |
 |---|---|
 | `"standard"` (default) | `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` (RFC draft) |
 | `"legacy"` | `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` |
@@ -71,7 +77,7 @@ Three forms:
 // 1. False — disable for this route
 .config({ ratelimit: false })
 
-// 2. Single rule (defaults: algorithm=fixed-window, scope=["ip", "route"])
+// 2. Single rule (defaults: the plugin's defaultAlgorithm, scope=["ip", "route"])
 .config({ ratelimit: { limit: 60, timeframe: 60_000 } })
 
 // 3. Multiple rules — 429 if any one is exceeded
@@ -184,7 +190,12 @@ receives the request context. Typical use: per-tier throttling.
 ```
 
 Because the default `hookOrder` (`-500`) runs **after** `AuthenticationPlugin`
-(`-1000`), `c.auth` is populated by the time these callbacks fire.
+(`-1000`), `c.auth` is populated by the time these callbacks fire. For
+TypeScript to know it, pass the plugin its type: see
+[Typed callbacks](#typed-callbacks).
+
+The callbacks run before validation, so `c.body`, `c.query` and `c.params`
+don't exist yet: read the raw request (`c.req`).
 
 `cost` is "how many tokens this request consumes" (default `1`). Useful
 for weighting expensive endpoints inside a shared bucket:
@@ -193,9 +204,44 @@ for weighting expensive endpoints inside a shared bucket:
 .config({ ratelimit: {
   limit: 100,
   timeframe: 60_000,
-  cost: (c) => c.body.bulk ? 10 : 1,
+  cost: (c) => c.req.query("bulk") === "true" ? 10 : 1,
 } })
 ```
+
+### Values that admit nothing or make no sense
+
+| Value | Result |
+|---|---|
+| `limit` of `0` or less | Every request is refused with a 429, as if the bucket were empty. To exempt a request, use `skip` |
+| `limit`, `timeframe`, `cost` or `burst` that isn't a finite number (`NaN`, `Infinity`) | The request fails with a 500: a `RangeError` naming the rule and the field |
+| `timeframe` of `0` or less, a negative `cost` | The same 500 |
+
+A mistake in a callback therefore never switches the limit off.
+
+### Typed callbacks
+
+The callbacks get Hono's `Context`. What the plugins registered before put
+on it (`c.auth`, `c.requestId`) is there at runtime but not in that type;
+pass it as the plugin's type argument:
+
+```ts
+import { AuthenticationPlugin, RatelimitPlugin, type AuthState } from "pumice.js";
+
+type User = { id: string; tier: "free" | "pro" };
+
+server
+  .use(AuthenticationPlugin<"auth", { user: User }>({ authenticator }))
+  .use(RatelimitPlugin<{ auth: AuthState<{ user: User }> }>())
+  .config({ routes: { ratelimit: {
+    limit: (c) => c.auth.data?.user.tier === "pro" ? 1000 : 100,
+    timeframe: 60_000,
+  } } });
+```
+
+It types `limit`, `timeframe`, `cost`, `burst`, `skip` and a custom `scope`
+on every route, and the plugin's `userId`, `clientIp` and `onLimitReached`.
+Nothing checks it against the plugins you registered: name only what they
+set up.
 
 ---
 
@@ -209,7 +255,8 @@ for weighting expensive endpoints inside a shared bucket:
 ```
 
 A 429 fires the moment **any** rule is exceeded. The 429 response
-includes headers from the most restrictive rule.
+includes headers from the rule that refused it; other responses from the
+most restrictive rule.
 
 Naming rules is what lets you target one with `c.ratelimiting("name")`
 helpers (next section).
@@ -255,7 +302,7 @@ server.route().post().config({
       if (remaining === 0) {
         await c.ratelimiting.block(60 * 60_000); // 1h lockout
       }
-      return c.error({ status: 401, code: "INVALID_CREDENTIALS" });
+      throw c.error({ status: 401, code: "INVALID_CREDENTIALS" });
     }
     await c.ratelimiting.reset();          // wipe failed-attempt counter
     return { ok: true };
@@ -333,6 +380,12 @@ server.use(RatelimitPlugin({ store: redisStore }));
 algorithm-private payload lives inside `record.data`. The store should
 treat `data` as fully opaque.
 
+Each request reads its bucket, works out the new count and writes it back:
+two requests that arrive together can both read the same count, so a burst
+can get a little past the limit. That holds for the in-memory store too, and
+more so for a store over the network. An atomic `increment` on the store is
+the planned next step.
+
 ---
 
 ## `onLimitReached` — customize the 429
@@ -366,7 +419,7 @@ hard block (vs simply running out of budget).
 | Slot | Contribution |
 |---|---|
 | `TContextExtensions` | `{ ratelimiting: RatelimitingHelpers }` |
-| `TRouteConfigExtensions` | `{ ratelimit?: RouteRatelimitConfig }` |
+| `TRouteConfigExtensions` | `{ ratelimit?: RouteRatelimitConfig<TContext> }` |
 | `TContextRefinementRules` | _(none)_ |
 
 ---
@@ -374,6 +427,8 @@ hard block (vs simply running out of budget).
 ## Recipes
 
 ### Per-user-tier with anon fallback
+
+(With the plugin typed as in [Typed callbacks](#typed-callbacks).)
 
 ```ts
 .config({ ratelimit: {

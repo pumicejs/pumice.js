@@ -47,12 +47,15 @@ user presses the button or opens the form, and reuse it for each retry.
 | `true` | A request with a key runs once; one without runs as usual |
 | `{ required: true }` | A request without a key is refused with a 400 |
 
-It applies to `POST`, `PUT`, `PATCH` and `DELETE`. As a server default it covers
-every write, and reads ignore it:
+It applies to `POST`, `PUT`, `PATCH` and `DELETE`. As a server default, or in a
+route's own `.config()`, it covers every write, and reads ignore it:
 
 ```ts
 server.config({ routes: { idempotency: true } });
 ```
+
+Turning it on in a `GET` or `OPTIONS` method's own `.config()` would do nothing,
+so it is a compile error that says so; `idempotency: false` there is fine.
 
 Clients generated with `@pumicejs/client` take an `idempotencyKey` option on
 the routes that honor one, mandatory where it's required.

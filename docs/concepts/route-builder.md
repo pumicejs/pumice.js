@@ -1,10 +1,14 @@
 # Route Builder
 
 `server.route()` returns a fluent, **stage-typed** builder. At every point
-in the chain, only the calls that are legal next are visible — TypeScript
-hides everything else. That means the builder enforces structural rules
-(you can't call `.handle()` before picking a method, you can't call
-`.body()` on a `GET`) at compile time.
+in the chain, only the calls that can work there compile. That means the
+builder enforces structural rules at compile time: you can't call
+`.handle()` before picking a method, `.params()` after it, `.body()` on a
+`GET`, `.file()` with `.files()`, `.stream()` with `.response()` or with no
+events, a params, query or headers schema that can't take an object, or
+`idempotency` in a `GET` or `OPTIONS` method's own config. A refused call's
+error says why (`"A GET route has no body: read its input with .query(...),
+or use another method"`).
 
 This page covers each stage in detail, the shape of the handler `c`
 parameter, and the patterns you'll use day-to-day.
@@ -70,7 +74,9 @@ server
 ```
 
 Path-param names must match the bracket segments in the file path
-(`[id]` → `id`).
+(`[id]` → `id`). Params arrive as an object, so a schema no object can pass
+(`z.string()`, `z.array(...)`) is a compile error; `z.object(...)`,
+`z.record(...)` and their `.transform()`s are fine.
 
 ### `.config(routeConfig)`
 
@@ -118,8 +124,8 @@ See [Procedures](./procedures.md) for the full definition side.
 
 ## Method-scoped stages
 
-After picking a method, the chain enforces a single order — describe →
-config → schema slices → handle.
+After picking a method, the calls below come in any order until
+`.handle(...)`. Calling one twice replaces what the first call declared.
 
 ### `.describe(text)`
 
@@ -133,14 +139,15 @@ server defaults. The same RouteConfig shape applies.
 
 ### `.body(schema)` (non-GET)
 
-Validates the JSON body. `c.body` becomes `z.infer<typeof schema>`. Only
-available on methods that have a body (`POST`, `PUT`, `PATCH`, `ANY`).
+Validates the JSON body. `c.body` becomes `z.infer<typeof schema>`. Every
+method but `GET` takes one.
 
 ### `.query(schema)` / `.headers(schema)`
 
 Validate the query string / headers. Both produce typed `c.query` /
 `c.headers`. Use `z.coerce` for the query because all values arrive as
-strings.
+strings. Both arrive as an object, so, as for `.params()`, a schema no
+object can pass is a compile error.
 
 ### `.response(schema)`
 
@@ -149,16 +156,20 @@ Two forms:
 - **Single status** — `.response(UserSchema)` types the default `200`
   body (types and docs only; nothing checks it at runtime).
 - **Status map** — `.response({ 200: UserSchema, 201: NewUserSchema })`
-  declares multiple success statuses. `c.response({ status, data })` and
-  the implicit return type are then constrained to the declared statuses.
+  declares multiple success statuses. `c.response({ status, data })` takes
+  the declared statuses. A plain return is sent as `200`, so it's typed by
+  the map's `200`; a map without one sends everything with `c.response(...)`.
+
+Only 2xx statuses: errors are declared with `.throws(...)`.
 
 A `void` response (`.response(z.void())`) declares an empty body.
 
 ### `.stream(events)`
 
-Makes the route a stream of server-sent events, in place of `.response(...)`:
-event name → schema of its data. The handler is an async generator that yields
-`{ event, data }`. See [Streaming](./streaming.md).
+Makes the route a stream of server-sent events, in place of `.response(...)`
+(declaring both, or no event, is a compile error): event name → schema of
+its data. The handler is an async generator that yields `{ event, data }`.
+See [Streaming](./streaming.md).
 
 ### `.throws(schemaMap)`
 
@@ -189,7 +200,8 @@ See [Error Handling](./error-handling.md) for the full spec on the
 ### `.file(fileConfig)` / `.files(filesConfig)` (non-GET)
 
 Declares multipart upload slices. `c.file` / `c.files` are typed
-`UploadedFile` / `UploadedFile[]` with parsed contents.
+`UploadedFile` / `UploadedFile[]` with parsed contents. A route takes one of
+the two.
 
 See [File Uploads](./file-uploads.md) for the config fields (allowed
 types, size limits, field naming, count constraints).
@@ -197,10 +209,11 @@ types, size limits, field naming, count constraints).
 ### `.schema({...})`
 
 Convenience form that takes any combination of `body`, `query`, `headers`,
-`response`, `throws`, `file`, `files` in one object. Functionally
-equivalent to calling the individual methods. Mix and match — you can use
-`.schema(...)` for some and dedicated methods for others on the same
-chain.
+`response`, `throws`, `stream`, `file`, `files` in one object. Functionally
+equivalent to calling the individual methods, with the same rules: the keys
+it names replace earlier declarations, and the others are kept. Mix and
+match — you can use `.schema(...)` for some and dedicated methods for others
+on the same chain.
 
 ### `.handle(async (c) => ...)`
 
@@ -214,8 +227,9 @@ returns a payload or throws.
 
 Inside `handle`, `c` is built from:
 
-- **Always**: `c.body`, `c.query`, `c.headers`, `c.params`, `c.file`,
-  `c.files` (typed `unknown` if you didn't declare the schema)
+- **Always**: `c.body`, `c.query`, `c.headers`, `c.params` (typed `unknown`
+  if you didn't declare the schema)
+- **After `.file(...)` / `.files(...)`**: `c.file` / `c.files`
 - **Always**: `c.json` / `c.response` / `c.error` / `c.returns` (response
   helpers)
 - **On a `.stream(...)` route**: `c.signal`, which aborts when the client
@@ -234,7 +248,7 @@ Examples:
   c.body;                  // z.infer<typeof bodySchema>
   c.query;                 // z.infer<typeof querySchema>
   c.params;                // z.infer<typeof paramsSchema>
-  c.procedures.user.user;  // contributed by userProcedure
+  c.procedures.user;       // contributed by userProcedure
   c.auth.data;             // non-undefined when authentication.required is true
   c.ratelimiting.peek();   // helpers from RatelimitPlugin
 });
@@ -243,7 +257,7 @@ Examples:
 ### Three ways to send a response
 
 ```ts
-// 1. Implicit return — typed by the matching response status
+// 1. Implicit return — sent as 200, typed by `response[200]`
 return { id: 1, name: "Ada" };
 
 // 2. Explicit status / data picker
@@ -286,21 +300,21 @@ You can declare any number of methods on the same route, sharing the same
 `.params(...)` / `.config(...)` / `.procedure(...)`:
 
 ```ts
+// src/routes/users/[userId]/route.ts
 server
   .route()
-  .params(z.object({ id: z.coerce.number() }))
-  .procedure(userProcedure())
+  .procedure(userProcedure())   // declares and loads `userId`
   .get()
     .response(UserSchema)
-    .handle(async (c) => c.procedures.user.user)
+    .handle(async (c) => c.procedures.user)
   .patch()
     .body(UpdateUserSchema)
     .response(UserSchema)
-    .handle(async (c) => updateUser(c.procedures.user.user, c.body))
+    .handle(async (c) => updateUser(c.procedures.user, c.body))
   .delete()
     .response(z.void())
     .handle(async (c) => {
-      await deleteUser(c.procedures.user.user);
+      await deleteUser(c.procedures.user);
       return c.response({ status: 204, data: undefined });
     });
 ```
@@ -312,7 +326,7 @@ Each method declares its own schemas; the route-level pieces apply to all.
 ## Stage chart
 
 The TypeScript chain enforces this order. Stages in brackets are optional;
-stages on the same row are interchangeable.
+stages on the same row are interchangeable, except the pairs marked `or`.
 
 ```
 server.route()
@@ -324,7 +338,7 @@ server.route()
        ├─ [.config(...)]
        ├─ [.body(...)] | [.query(...)] | [.headers(...)]
        │ | [.response(...)] or [.stream(...)] | [.throws(...)]
-       │ | [.file(...)] | [.files(...)]
+       │ | [.file(...)] or [.files(...)]
        │ | [.schema({...})]
        └─ .handle(async (c) => ...)
              ↳ back to .<method>() to chain more methods on this path
@@ -379,8 +393,8 @@ server
 .get()
   .query(z.object({ raw: z.coerce.boolean().optional() }))
   .handle((c) => {
-    if (c.query.raw) return c.json({ ok: true });   // raw, no envelope
-    return { ok: true };                            // wrapped envelope
+    if (c.query.raw) return Response.json({ ok: true }); // raw, no envelope
+    return { ok: true };                                 // wrapped envelope
   });
 ```
 

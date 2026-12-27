@@ -5,7 +5,9 @@ export type { ServerConfig } from "./config.js";
 /**
  * Server construction options.
  */
-export type ServerConstructOptions<TExtensions extends object = object> = {
+export type ServerConstructOptions<
+  TRouteConfigExtensions extends object = object,
+> = {
   /**
    * Relative directory name used for file-system route discovery.
    * Defaults to `"routes"`.
@@ -19,7 +21,7 @@ export type ServerConstructOptions<TExtensions extends object = object> = {
   /**
    * Optional server defaults, including route-level defaults.
    */
-  config?: ServerConfig<TExtensions>;
+  config?: ServerConfig<TRouteConfigExtensions>;
   /**
    * Models the manifests describe once and route schemas point at; the same
    * as calling `server.models(models)` right after construction.

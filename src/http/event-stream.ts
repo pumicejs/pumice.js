@@ -1,6 +1,6 @@
-import { buildApiErrorResponse } from "../schema/runtime.js";
 import { isZodSchema } from "../schema/guards.js";
 import type { RouteSchema, RouteStreamSchema } from "../types/schema.js";
+import { createApiJsonErrorResponse } from "./json-envelope.js";
 
 /**
  * How long a stream stays silent before a ping goes out, in milliseconds.
@@ -125,6 +125,7 @@ function formatYielded(value: unknown, declared: RouteStreamSchema): string {
       `A streaming handler yields { event, data } with an event .stream() declares (${Object.keys(declared).join(", ")}), not ${JSON.stringify(event) ?? typeof value}.`,
     );
   }
+  // An object, as the `"event" in value` check above found.
   return formatEvent(event, (value as { data?: unknown }).data);
 }
 
@@ -138,6 +139,7 @@ function iteratorOf(result: unknown): AsyncIterator<unknown> {
       "The handler of a .stream() route has to be an async generator (async function*), or return an async iterable.",
     );
   }
+  // `Symbol.asyncIterator in result` is checked above; what it yields isn't known.
   return (result as AsyncIterable<unknown>)[Symbol.asyncIterator]();
 }
 
@@ -316,8 +318,7 @@ export async function respondWithEvents({
 
 /** For a stream that ends before its first event; a client that left never sees it. */
 function closingResponse(): Response {
-  return buildApiErrorResponse({
-    status: 503,
+  return createApiJsonErrorResponse(503, {
     code: "SERVER_CLOSING",
     message: "The server is shutting down.",
   });

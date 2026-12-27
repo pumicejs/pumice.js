@@ -30,17 +30,17 @@ export const server = new Server({
       // server-wide defaults
     },
   },
-});
-```
-
-Then plugins / config layer on:
-
-```ts
-server
+})
+  // Then plugins / config layer on:
   .use(new LoggerPlugin())
   .use(AuthenticationPlugin({ authenticator }))
   .config({ routes: { authentication: { required: true } } });
 ```
+
+Export the value the whole chain returns: each `.use(...)` and
+`.config(...)` returns the server with wider types. Calling them on their own
+lines registers the plugin, but `server` keeps the type it was declared with,
+so `c.auth` and the `authentication` config key don't exist in route files.
 
 ---
 
@@ -64,7 +64,8 @@ on `c` and per-route config keys are visible everywhere.
 
 > **Order rule**: `.build()` materializes the server with the accumulated
 > options and replays each `.use(...)` against it. Plugins are not _applied_
-> yet — they apply once when you call `server.listen()`.
+> yet — they apply once, when `server.load()` runs (`server.listen()` runs
+> it).
 
 ---
 

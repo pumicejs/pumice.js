@@ -2,6 +2,7 @@ import type {
   ClientManifestJsonSchema,
   ClientManifestSchema,
 } from "../client-manifest.js";
+import type { ClientManifestGenerationAccess } from "./client-generation.js";
 import type { RouteMethod } from "./route.js";
 
 /**
@@ -69,7 +70,7 @@ export type DocsGroupMatch = {
  * most one group (chosen by, in order of precedence):
  * 1. `route.config({ docs: { group: "Name" } })` override
  * 2. First {@link DocsGroupDefinition} whose `match` matches
- * 3. Auto-grouping by the first URL path segment (unchanged from before)
+ * 3. Auto-grouping by the first URL path segment
  * 4. `defaultGroup` configured on the plugin
  */
 export type DocsGroupDefinition = {
@@ -270,15 +271,7 @@ export type DocsManifest = {
 };
 
 /**
- * Result of {@link DocsPluginOptions.authenticator}.
- *
- * Mirrors the shape used by `ClientGenerationPlugin` for consistency.
+ * Result of {@link DocsPluginOptions.authenticator}: the same answer the
+ * client-generation endpoint's authenticator gives.
  */
-export type DocsManifestAccess =
-  | { allow: true }
-  | {
-      allow: false;
-      status?: number;
-      code?: string;
-      message?: string;
-    };
+export type DocsManifestAccess = ClientManifestGenerationAccess;

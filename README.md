@@ -204,7 +204,10 @@ new ServerBuilder()
 ## Route Builder
 
 Every route is declared through a fluent chain. Stages are ordered so only
-legal calls are visible at each step.
+the calls that can work compile at each step: a body on a GET, `.file()` with
+`.files()`, `.stream()` with `.response()` or with no events, a params, query
+or headers schema that can't take an object, or `idempotency` in a GET's own
+`.config()` is a compile error that says why.
 
 ```ts
 server
@@ -216,29 +219,28 @@ server
   // Attach a procedure (optional, may be called multiple times)
   .procedure(userProcedure({ /* config */ }), { applyOnMethods: ["get"] })
   // ─── Pick a method ─────────────────────────────
-  .get()                            // or .post(), .put(), .patch(), .delete(), .options(), .any()
+  .post()                           // or .get(), .put(), .patch(), .delete(), .options(), .any()
   .describe("Human-readable description")
   .config({ /* method-level overrides */ })
   // ─── Declare the contract ─────────────────────
-  .body(z.object({ /* ... */ }))    // POST/PUT/PATCH only
+  .body(z.object({ /* ... */ }))    // not on .get()
   .query(z.object({ /* ... */ }))
   .headers(z.object({ /* ... */ }))
   .response(z.object({ /* ... */ }))        // or { 200: ..., 201: ... }
   .throws({ 404: z.void(), 409: { /* ... */ } })
-  .file({ /* FileConfig */ })                // single upload
-  .files({ /* FilesConfig */ })              // array upload
+  .file({ /* FileConfig */ })                // one upload; .files({ /* FilesConfig */ }) for several
   // Or drop all of the above into one call:
   .schema({ body, query, headers, response, throws })
   // ─── Handle it ────────────────────────────────
   .handle((c) => {
-    // c.body, c.query, c.headers, c.params, c.file, c.files — all fully typed
+    // c.body, c.query, c.headers, c.params, c.file (c.files) — all fully typed
     // c.procedures.<name>    — values contributed by procedures
     // c.auth                 — contributed by AuthenticationPlugin
     return { /* typed by the response schema (not checked at runtime) */ };
   })
   // Chain another method on the SAME path
-  .post()
-  .body(/* ... */)
+  .get()
+  .query(/* ... */)
   .handle(/* ... */);
 ```
 
@@ -322,27 +324,33 @@ export const userProcedure = server
 ### Attach on a route
 
 ```ts
+// src/routes/users/[userId]/route.ts
 server
   .route()
-  .procedure(userProcedure())                              // default config
-  .procedure(userProcedure({ skipOwnershipCheck: true }),  // typed config
-             { applyOnMethods: ["get"] })                  // scoped to GET only
-  .params(z.object({ userId: z.coerce.number() }))
+  .procedure(userProcedure({ skipOwnershipCheck: true }), // typed config
+             { applyOnMethods: ["get"] })                  // runs on GET only
   .get()
+  .handle((c) => c.procedures.user)                        // the user it returned, typed
+  .delete()
   .handle(async (c) => {
-    // c.procedures.user.user — fully typed
-    return c.procedures.user.user;
+    // No `c.procedures.user` here: the procedure doesn't run on DELETE.
+    // Its params still apply, since they're part of the URL.
+    await repos.users.delete({ where: { id: c.params.userId } });
   });
 ```
 
-Procedures that don't apply for a given method (via `applyOnMethods`) are
-typed as absent on `c.procedures` for that method — no casts, no footguns.
+Each key of the object a procedure returns becomes a key of `c.procedures`:
+`return { user }` gives `c.procedures.user`. Procedures that don't apply for
+a given method (via `applyOnMethods`) are typed as absent on `c.procedures`
+for that method — no casts, no footguns.
 
 ### Type safety across plugin refinements
 
 Procedures inherit the server's default route config for **context
 refinements**, so if you configured `authentication.required: true` as a
-default, `c.auth.data` is non-undefined inside procedures too.
+default, `c.auth.data` is non-undefined inside procedures too. A route that
+opts out (`required: false`) still runs its procedures, with `c.auth.data`
+possibly `undefined`: a procedure meant for such routes checks it itself.
 
 ---
 
@@ -560,7 +568,17 @@ custom keys.
 #### Dynamic limits
 
 `limit`, `timeframe`, `cost`, and `burst` all accept a function that
-receives the request context — useful for tier-based throttling:
+receives the request context — useful for tier-based throttling. The
+callbacks see what the plugin's type argument says the earlier plugins
+added, so pass it the authentication plugin's context:
+
+```ts
+import { RatelimitPlugin, ServerBuilder, type InferPluginContext } from "pumice.js";
+
+new ServerBuilder()
+  .use(authPlugin)
+  .use(RatelimitPlugin<InferPluginContext<typeof authPlugin>>());
+```
 
 ```ts
 .config({ ratelimit: {
@@ -612,6 +630,7 @@ server.route().post().config({
     manual: true,   // hook checks the bucket but doesn't auto-consume
   },
 }).body(z.object({ email: z.string(), password: z.string() }))
+  .throws({ 401: { INVALID_CREDENTIALS: z.void() } })
   .handle(async (c) => {
     const ok = await checkPassword(c.body.email, c.body.password);
     if (!ok) {
@@ -620,7 +639,7 @@ server.route().post().config({
       if (remaining === 0) {
         await c.ratelimiting.block(60 * 60_000); // 1h lockout
       }
-      return c.error({ status: 401, code: "INVALID_CREDENTIALS" });
+      throw c.error({ status: 401, code: "INVALID_CREDENTIALS" });
     }
     await c.ratelimiting.reset(); // clear failed-attempt counter on success
     return { ok: true };
@@ -765,13 +784,13 @@ const StartTimePlugin: ServerPlugin<{ startedAt: number }> = {
   unique: true,
   apply({ app }) {
     app.use(async (c, next) => {
-      (c as any).startedAt = Date.now();
+      Object.assign(c, { startedAt: Date.now() }); // what the type promises
       await next();
     });
   },
 };
 
-// Now c.startedAt: number is available on every route
+// After server.use(StartTimePlugin), c.startedAt: number is available on every route
 ```
 
 ---
@@ -905,22 +924,24 @@ return createApiJsonErrorResponse(403, { code: "FORBIDDEN", message: "..." });
 - `Server`, `ServerBuilder`
 - `CorsPlugin`, `LoggerPlugin`, `AuthenticationPlugin`, `ClientGenerationPlugin`, `RatelimitPlugin`, `InMemoryRatelimitStore`, `RequestIdPlugin`, `IdempotencyPlugin`, `InMemoryIdempotencyStore`, `DocsPlugin`
 - `z` (re-export from Zod)
+- `ApiError` (what `c.error(...)` returns; for `instanceof` checks)
 - `buildApiJsonSuccessBody`, `createApiJsonErrorResponse`, `createApiJsonSuccessResponse`
 - `CLIENT_MANIFEST_METHOD_ORDER`
 
 ### Types
 
 - **Server**: `ServerConstructOptions`, `ServerConfig`, `ServerListenOptions`, `TrustProxy`, `ModelDefinition`
-- **Plugins**: `ServerPlugin`, `ServerPluginContext`, `AuthState`, `Authenticator`
+- **Plugins**: `ServerPlugin`, `ServerPluginContext`, `InferPluginContext`, `ContextRefinementRule`, `RouteBeforeValidationHook`, `RouteAroundHook`, `AuthState`, `Authenticator`
+- **Errors**: `ApiErrorIssue`
 - **Route builder**: `RouteBuilderMethodStage`, `RouteBuilderMethodSelectionStage`, `RouteDefinition`, `RouteMethod`, `RouteConfig`, `RouteSchema`, `RouteResponseSchema`, `RouteStreamSchema`, `RouteStreamEvent`, `RouteThrowsSchema`, `RouteAuthenticationConfig`
 - **Procedures**: `ProcedureBuilderStage`, `RouteProcedureDefinition`, `RouteProcedureFactory`, `RouteProcedureHandler`, `RouteProcedureHandlerContext`, `AppliedRouteProcedure`, `RouteProcedureApplyOptions`, `ProcedureParamsSchema`, `ProcedureContributions`, `InferProcedureParamsValue`, `InferAppliedProcedureContributions`, `InferMergedParamsValue`
 - **Middleware**: `MiddlewareBuilderStage`, `MiddlewareHandler`, `MiddlewareHandlerContext`, `MiddlewareNext`, `MiddlewareDefinition`
 - **Files**: `FileConfig`, `FilesConfig`, `UploadedFile`, `AllowedFileType`
 - **Client manifest**: `ClientManifest`, `ClientManifestFramework`, `ClientManifestMeta`, `ClientManifestMethod`, `ClientManifestRoute`, `ClientManifestRoutesByPath`, `ClientManifestSchema`, `ClientManifestJsonSchema`, `ClientManifestResponse`, `ClientManifestStream`, `ClientManifestThrowEntry`, `ClientManifestFile`, `ClientManifestFiles`, `RouteManifestSource`, `ClientGenerationPluginOptions`, `ClientGenerationRouteConfigExtension`, `ClientManifestGenerationAccess`
 - **JSON envelope**: `ApiJsonSuccessBody`, `ApiJsonErrorBody`
-- **Plugin options**: `LoggerPluginOptions`, `RatelimitPluginOptions`, `RequestIdPluginOptions`, `IdempotencyPluginOptions`, `DocsPluginOptions`
+- **Plugin options**: `AuthenticationPluginOptions`, `CorsPluginOptions`, `LoggerPluginOptions`, `RatelimitPluginOptions`, `RequestIdPluginOptions`, `IdempotencyPluginOptions`, `DocsPluginOptions`
 - **Docs**: `DocsTagDefinition`, `DocsGroupDefinition`, `DocsGroupMatch`, `DocsRouteMetadata`, `DocsRouteExample`, `DocsRouteConfigExtension`, `DocsUnknownReferenceStrategy`, `DocsManifestTag`, `DocsManifestRoute`, `DocsManifestGroup`, `DocsManifest`, `DocsManifestAccess`
-- **Ratelimit**: `RatelimitRule`, `RatelimitFixedWindowRule`, `RatelimitSlidingWindowRule`, `RatelimitTokenBucketRule`, `RatelimitLeakyBucketRule`, `RouteRatelimitConfig`, `RatelimitRouteConfigExtension`, `RatelimitScopePart`, `RatelimitScopeExpression`, `RatelimitDynamicNumber`, `RatelimitState`, `RatelimitConsumeResult`, `RatelimitingHelpers`, `RatelimitingRuleHelpers`, `RatelimitStore`, `RatelimitStateRecord`, `RatelimitLimitReachedInfo`
+- **Ratelimit**: `RatelimitRule`, `RatelimitFixedWindowRule`, `RatelimitSlidingWindowRule`, `RatelimitTokenBucketRule`, `RatelimitLeakyBucketRule`, `RouteRatelimitConfig`, `RatelimitRouteConfigExtension`, `RatelimitScopePart`, `RatelimitScopeExpression`, `RatelimitDynamicNumber`, `RatelimitState`, `RatelimitConsumeResult`, `RatelimitingHelpers`, `RatelimitingRuleHelpers`, `RatelimitStore`, `RatelimitStateRecord`, `RatelimitLimitReachedInfo`, `RatelimitContext`
 - **Idempotency**: `RouteIdempotencyConfig`, `IdempotencyRouteConfigExtension`, `IdempotencyStore`, `IdempotencyRecord`, `IdempotencyStoredResponse`
 
 ---

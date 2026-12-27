@@ -53,7 +53,7 @@ server.use(
 | `path` | `string` | `"/@docs"` | URL path the manifest is served at (`GET`) |
 | `authenticator` | `(c: Context) => DocsManifestAccess \| Promise<...>` | _(open)_ | Per-request gate (mirrors `ClientGenerationPlugin`) |
 | `onUnknownTag` | `"throw" \| "warn" \| "ignore"` | `"warn"` | What to do when a route references a tag not in the registry |
-| `onUnknownGroup` | `"throw" \| "warn" \| "ignore"` | `"warn"` | What to do for unknown groups / parents |
+| `onUnknownGroup` | `"throw" \| "warn" \| "ignore"` | `"warn"` | What to do for an unknown `docs.group`, an unknown `parent`, or a `parent` that loops. A route whose `docs.group` is unknown is left out of the manifest, a known bug (`docs/development/roadmap.md`) |
 
 ---
 
@@ -93,15 +93,16 @@ arrays in `RouteConfig` (the override **replaces**, not concatenates).
 
 ### Validation
 
-At boot, the plugin walks the route manifest and checks every referenced
-tag name against the registry. Unknown tags:
+As it builds the manifest, on each request to it, the plugin checks every
+referenced tag name against the registry. Unknown tags:
 
-- `onUnknownTag: "throw"` — server fails to start
-- `onUnknownTag: "warn"` (default) — `console.warn`, tag is dropped from
-  the route's resolved tag list
+- `onUnknownTag: "throw"` — the manifest request fails with a 500
+- `onUnknownTag: "warn"` (default) — one `console.warn` per unknown
+  reference, and the tag is dropped from the route's resolved tag list
 - `onUnknownTag: "ignore"` — silently drop
 
-Catches typos like `"auht"` before they ship.
+Catches typos like `"auht"`: request the manifest in a test (`await
+server.load()`, then `server.fetch()` it) to catch them before they ship.
 
 ---
 
@@ -112,8 +113,8 @@ most one group, chosen by this **precedence** (highest first):
 
 1. **Per-route override** — `route.config({ docs: { group: "Name" } })`
 2. **First registered group whose `match` matches**
-3. **Auto-grouping** by the first URL path segment (preserves the prior
-   docs behavior; nothing regresses if you don't register any groups)
+3. **Auto-grouping** by the first URL path segment (so routes are grouped
+   even when you register no groups)
 4. **`defaultGroup`** — only used when even the auto-segment fallback
    produces nothing (e.g. for the root `/` path)
 
@@ -191,8 +192,11 @@ Ops
 ```
 
 `parent` references the parent group's `name`. Unknown parents are handled
-according to `onUnknownGroup` (default warn + flatten to root). Cycles are
-detected and broken (the offending group is treated as a root).
+according to `onUnknownGroup` (default warn + flatten to root). A `parent`
+that would make a group its own ancestor (`a → b → a`, or a group naming
+itself) is reported the same way, and the group that closes the loop, in
+declaration order, is treated as a root: with `a` declared first under `b`
+and `b` under `a`, `b` becomes a root holding `a`.
 
 ### Sort order
 
@@ -205,9 +209,9 @@ by method canonical order.
 
 When a route matches no registered group **and** has no `docs.group`
 override, the plugin auto-derives a group from the first non-empty path
-segment of the URL — exactly the behavior the docs UI had before
-`DocsPlugin` existed. So introducing the plugin without declaring `groups`
-is a no-op (no regression).
+segment of the URL, as the docs UI does without `DocsPlugin`. So
+introducing the plugin without declaring `groups` keeps the sidebar as it
+was.
 
 When even the auto-segment fallback yields nothing (e.g. for the root
 path `/`), the route lands in `defaultGroup` if you configured one,
@@ -353,10 +357,13 @@ Mirrors `ClientGenerationPlugin` — return `{ allow: false, status?, code?, mes
 to short-circuit with a JSON error envelope (defaults: `403 / FORBIDDEN`).
 
 ```ts
+const docsToken = process.env.DOCS_TOKEN;
+
 DocsPlugin({
   ...,
-  authenticator: async (c) =>
-    c.req.header("x-internal") === process.env.DOCS_TOKEN
+  // An unset token must not match a request without the header.
+  authenticator: (c) =>
+    docsToken && c.req.header("x-internal") === docsToken
       ? { allow: true }
       : { allow: false, status: 401 },
 });
@@ -396,8 +403,7 @@ What the generator does with the docs manifest:
 
 - **Tags** are rendered as colored chips next to each route (with a
   filter row in the sidebar).
-- **Groups** become the sidebar's nested tree (replacing the
-  previous path-segment-only grouping).
+- **Groups** become the sidebar's nested tree.
 - **`deprecated`** routes get a "Deprecated" badge and a strike-through
   treatment in the sidebar.
 - **`hidden`** routes are excluded entirely from generated output.
@@ -428,9 +434,8 @@ server.use(
 server.route().config({ docs: { tags: ["internal"] } }).get().handle(...);
 ```
 
-No groups configured → routes still group by first path segment (no
-regression vs the pre-plugin behavior), but each route now shows its tag
-chips in the docs UI.
+No groups configured → routes still group by first path segment, and each
+route shows its tag chips in the docs UI.
 
 ### Standard public-API layout
 
