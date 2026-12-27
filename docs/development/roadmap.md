@@ -69,6 +69,10 @@ A PR that builds an entry moves it to "Done"; one that finds something new adds 
   manifests, so still `/@client` 4 and `/@docs` 2. Next, in client: read the stream as typed
   events, with a `signal` option; in docs: the events on the route page, in OpenAPI and in the
   samples. Tests: `streams.test.ts`.
+- 2026-12-27, `fix/stream-async-context`: a `.stream()` handler keeps the request's
+  `AsyncLocalStorage` after its first `yield`, in its `finally` and in the log line of a late
+  error. The connection pulls the events from outside the request, where the stores are empty.
+  Tests: `streams.test.ts`.
 - 2026-11-16, `feat/server-close`: `server.close()` (Filip: "add a close"; a method on the
   server, so `listen()` stays free to resolve to its address) and REVIEW §1.4 fixed. `listen()` resolves
   once the port is bound, to its `AddressInfo` (`port: 0` works), rejects on a bind error instead
@@ -198,6 +202,18 @@ dependency choice. The in-memory store also has no size cap, like the rate limit
   **Trigger:** the first stream whose events can't be fetched again another way.
 - **A log line when a stream ends** (duration, how it ended): `LoggerPlugin` logs its start only.
   **Trigger:** the first app that runs streams in production.
+- **Bun as a supported runtime.** Apps run on it, but no doc promises it and CI doesn't try it.
+  `bun --bun node_modules/vitest/vitest.mjs run` passes on Bun 1.3.14, except for two tests:
+  - "ends the handler when the client leaves" fails. Bun's `node:http` says nothing when a client
+    leaves after its request was read. Bun reports it fixed in 1.4.0 (oven-sh/bun#14697); not
+    tried here yet.
+  - the large chunked body (see "Smaller ones") is an `it.fails` that passes there.
+
+  `listen()` stays on `node:http` on Bun too. `Bun.serve` does hear a client leave, but it never
+  waits for one that reads slowly: of 3000 events of 64 KB it took all 3000 for a client that read
+  nothing, where `node:http` stopped at 9, so one stuck client could fill the memory. Leaning:
+  support Bun from 1.4 on, with a CI job that runs the suite on it. The version and the job are
+  Filip's choice.
 
 - **A typed request context** instead of `context as unknown as { … }` casts (45 of them):
   one object the pipeline builds and handlers receive. Large, touches every builder type.

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { isZodSchema } from "../schema/guards.js";
 import type { RouteSchema, RouteStreamSchema } from "../types/schema.js";
 import { createApiJsonErrorResponse } from "./json-envelope.js";
@@ -176,6 +177,10 @@ export async function respondWithEvents({
   toErrorResponse,
 }: EventStreamOptions): Promise<Response> {
   const { signal } = controller;
+  // For the app's code that runs once the response has started: the connection
+  // calls it from outside the request, where the `AsyncLocalStorage` of a
+  // middleware or a tracing library would be empty.
+  const inRequestContext = AsyncLocalStorage.snapshot();
   const aborted = new Promise<undefined>((resolve) => {
     if (signal.aborted) {
       resolve(undefined);
@@ -212,8 +217,10 @@ export async function respondWithEvents({
         }
       }
     };
-    void logLate(() => running);
-    void logLate(() => iterator?.return?.());
+    inRequestContext(() => {
+      void logLate(() => running);
+      void logLate(() => iterator?.return?.());
+    });
   };
 
   const first = nextChunk();
@@ -272,7 +279,7 @@ export async function respondWithEvents({
           stream.close();
           stop();
         };
-        pending ??= nextChunk();
+        pending ??= inRequestContext(nextChunk);
         const pings = setInterval(() => send(PING), HEARTBEAT_MS);
         try {
           const chunk = await Promise.race([pending, aborted]);
@@ -289,7 +296,7 @@ export async function respondWithEvents({
             return;
           }
           pending = undefined;
-          const response = await toErrorResponse(error);
+          const response = await inRequestContext(toErrorResponse, error);
           const envelope = (await response.json()) as object;
           if (!isClosed) {
             send(

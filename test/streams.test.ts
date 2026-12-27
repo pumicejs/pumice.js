@@ -15,6 +15,7 @@ import { call } from "./helpers.js";
 import { server } from "./fixtures/apps/streams/server.js";
 import { server as idempotent } from "./fixtures/apps/streams-idempotent/server.js";
 import { watchers } from "./fixtures/apps/streams/watchers.js";
+import { found, requestStore } from "./fixtures/apps/streams/request-store.js";
 
 type SentEvent = { event: string; data: unknown };
 
@@ -154,6 +155,39 @@ describe("the types of a .stream() route", () => {
         .handle((c) => c.signal);
     };
     expect(compiles).toBeTypeOf("function");
+  });
+});
+
+describe("the async context of a stream", () => {
+  beforeEach(() => {
+    found.length = 0;
+  });
+
+  it("is the request's for the whole handler", async () => {
+    await call(server, "/context");
+    expect(found).toEqual([
+      { step: "start", store: "request" },
+      { step: "after the first event", store: "request" },
+      { step: "after the second event", store: "request" },
+      { step: "finally", store: "request" },
+    ]);
+  });
+
+  it("is the request's when the client's leaving ends the handler", async () => {
+    const response = await server.fetch(new Request("http://test/context"));
+    const reader = response.body!.getReader();
+    await reader.read();
+    await reader.cancel();
+    await vi.waitFor(() =>
+      expect(found.at(-1)).toEqual({ step: "finally", store: "request" }),
+    );
+  });
+
+  it("is the request's when a late error is logged", async () => {
+    const stores: Array<string | undefined> = [];
+    errorLog.mockImplementation(() => stores.push(requestStore.getStore()));
+    await call(server, "/context?fail=true");
+    expect(stores).toEqual(["request"]);
   });
 });
 
