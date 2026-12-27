@@ -36,4 +36,12 @@ export const server = new Server({ rootDir: import.meta.dirname })
       },
     }),
   )
+  .use({
+    // A plain Hono route that fails, outside every route's own error handling.
+    apply({ app }) {
+      app.get("/escapes", () => {
+        throw new Error("plugin endpoint down");
+      });
+    },
+  })
   .config({ routes: { authentication: { required: true } } });

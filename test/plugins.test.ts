@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AuthenticationPlugin,
   ClientGenerationPlugin,
@@ -45,14 +45,25 @@ describe("AuthenticationPlugin", () => {
     });
   });
 
-  it.fails(
-    "answers an authenticator that throws with the JSON envelope (REVIEW §1.7)",
-    async () => {
-      const res = await call(server, "/public", bearer("explode"));
-      expect(res.status).toBe(500);
-      expect(res.body).toMatchObject({ code: "INTERNAL_ERROR" });
-    },
-  );
+  it("answers an authenticator that throws with the JSON envelope (REVIEW §1.7)", async () => {
+    const res = await call(server, "/public", bearer("explode"));
+    expect(res.status).toBe(500);
+    expect(res.body).toMatchObject({ code: "INTERNAL_ERROR" });
+  });
+});
+
+describe("AuthenticationPlugin types", () => {
+  it("needs `field` when the type names a field other than auth", () => {
+    const authenticator = () => ({ authenticated: false });
+    // @ts-expect-error -- without `field`, the state lands on c.auth, not c.session
+    AuthenticationPlugin<"session", { id: string }>({ authenticator });
+    AuthenticationPlugin<"session", { id: string }>({
+      field: "session",
+      authenticator,
+    });
+    AuthenticationPlugin<"auth", { id: string }>({ authenticator });
+    AuthenticationPlugin({ field: "session", authenticator });
+  });
 });
 
 describe("plugin registration", () => {
@@ -118,5 +129,15 @@ describe("LoggerPlugin", () => {
   it("logs error statuses", async () => {
     await call(server, "/boom");
     expect(logLines[1]).toMatch(/status=409/);
+  });
+
+  it("marks an error that escaped every route's handling with error=true (REVIEW §2.13)", async () => {
+    const honoError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await call(server, "/escapes");
+    expect(res.status).toBe(500);
+    expect(logLines[1]).toMatch(
+      /^\[RESPONSE\] GET \/escapes status=500 duration_ms=\d+ error=true$/,
+    );
+    honoError.mockRestore();
   });
 });

@@ -2,12 +2,14 @@ import { Server } from "../structures/server.js";
 import type { ContextRefinementRule, ServerPlugin } from "../types/plugin.js";
 import { assertUniquePluginRegistration } from "../plugin-registration.js";
 import { assertModelDefinitions } from "../schema/models.js";
-import type { ModelDefinition } from "../types/model.js";
+import type {
+  CheckedModelDefinitions,
+  ModelDefinition,
+} from "../types/model.js";
 import type { ServerConstructOptions } from "../types/server.js";
 import { mergeRouteConfig } from "../config/routes.js";
 import type { RouteConfig, ServerConfig } from "../types/config.js";
-import type { Simplify } from "../types/schema.js";
-import type { DeepMergeObjects } from "../utils/types.js";
+import type { DeepMergeObjects, Simplify } from "../utils/types.js";
 
 /**
  * Fluent builder for a {@link Server}.
@@ -106,6 +108,8 @@ export class ServerBuilder<
     this.options.config = {
       routes: mergeRouteConfig(this.options.config?.routes, config.routes),
     };
+    // The same builder, typed with the defaults it now holds: the parameters
+    // only feed the types of the server `build()` returns.
     return this as unknown as ServerBuilder<
       TContextExtensions,
       TRouteConfigExtensions,
@@ -125,7 +129,9 @@ export class ServerBuilder<
    * builder.models([{ name: "User", schema: UserSchema }]);
    * ```
    */
-  public models(definitions: readonly ModelDefinition[]): this {
+  public models<const TDefinitions extends readonly ModelDefinition[]>(
+    definitions: CheckedModelDefinitions<TDefinitions>,
+  ): this {
     assertModelDefinitions(
       this.modelDefinitions,
       definitions,
@@ -169,6 +175,8 @@ export class ServerBuilder<
   > {
     assertUniquePluginRegistration(this.plugins, plugin, "ServerBuilder.use");
     this.plugins.push(plugin);
+    // The same builder, typed with what the plugin adds: the parameters only
+    // feed the types of the server `build()` returns.
     return this as unknown as ServerBuilder<
       Simplify<TContextExtensions & TPluginContextExtensions>,
       Simplify<TRouteConfigExtensions & TPluginRouteConfigExtensions>,
@@ -181,8 +189,8 @@ export class ServerBuilder<
    * Materializes a configured {@link Server} instance.
    *
    * Constructs the server with the accumulated options and re-registers each
-   * plugin on it, preserving registration order. Plugins are not applied yet
-   * — that happens on {@link Server.listen}.
+   * plugin on it, preserving registration order. Plugins are not applied yet:
+   * {@link Server.load} applies them, and {@link Server.listen} runs it.
    */
   public build(): Server<
     TContextExtensions,

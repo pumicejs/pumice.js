@@ -13,10 +13,15 @@ export type RouteAuthenticationConfig = {
   required?: boolean;
 };
 
+/** Route config key registered by {@link AuthenticationPlugin}. */
 export type AuthenticationRouteConfigExtension = {
   authentication?: RouteAuthenticationConfig;
 };
 
+/**
+ * Whether a route's effective config requires an authenticated request;
+ * routes that don't say are public.
+ */
 export function isAuthenticationRequired(
   config: AuthenticationRouteConfigExtension | undefined,
 ): boolean {

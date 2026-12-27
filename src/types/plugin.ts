@@ -8,11 +8,16 @@ type UnionToIntersection<TValue> = (
   : never;
 
 /**
- * Result returned by an {@link Authenticator}.
+ * Result returned by an {@link Authenticator}, and what `c.auth` holds.
  *
  * `authenticated: false` means the request is anonymous (no valid credentials).
  * `authenticated: true` means credentials were verified; `data` holds the
  * application-specific payload (e.g. `{ user: { id, email } }`).
+ *
+ * Checking `c.auth.authenticated` doesn't narrow `c.auth.data`: an
+ * authenticator may return either field on its own. A route whose effective
+ * config has `authentication: { required: true }` gets `c.auth.data` typed
+ * as present instead.
  */
 export type AuthState<TData = unknown> = {
   authenticated: boolean;
@@ -38,6 +43,15 @@ export type Authenticator<TData = unknown> = (
  * `authentication.required` is `true`.
  *
  * Purely a type-level construct — no runtime behavior.
+ *
+ * @example
+ * ```ts
+ * // `c.trace.sampled` is `true` on routes configured with `trace: { force: true }`.
+ * type ForcedTrace = ContextRefinementRule<
+ *   { trace: { force: true } },
+ *   { trace: { sampled: true } }
+ * >;
+ * ```
  */
 export type ContextRefinementRule<
   TWhen extends object = object,
@@ -47,6 +61,10 @@ export type ContextRefinementRule<
   patch: TPatch;
 };
 
+/**
+ * The patches of every rule whose `when` the effective config `TConfig`
+ * matches, intersected; `{}` when none does.
+ */
 export type ApplyContextRefinementRules<
   TRules,
   TConfig extends object,
@@ -57,6 +75,18 @@ export type ApplyContextRefinementRules<
       : {}
     : {}
 >;
+
+/**
+ * The fields a server's plugins add to a handler's context (`c.auth`,
+ * `c.ratelimiting`, ...), refined by the config in effect where the handler
+ * runs. Route handlers, procedures and middlewares all get these.
+ */
+export type ServerContextFields<
+  TContextExtensions extends object,
+  TContextRefinementRules,
+  TEffectiveConfig extends object,
+> = TContextExtensions &
+  ApplyContextRefinementRules<TContextRefinementRules, TEffectiveConfig>;
 
 /**
  * Parameters passed to {@link ServerPlugin.apply}.
@@ -79,16 +109,18 @@ export type ServerPluginContext = {
  * context, contribute keys to per-route config, and refine context types
  * conditionally based on effective config.
  *
- * Lifecycle: a plugin's {@link apply} is called once when the server boots
- * (during {@link Server.listen} or `ServerBuilder.build()` follow-up). The
- * order is registration order.
+ * Lifecycle: a plugin's {@link apply} is called once, by `server.load()`
+ * (which `listen()` runs), before routes are discovered. The order is
+ * registration order.
  *
  * @typeParam TContext Fields the plugin adds to every route / middleware / procedure context (e.g. `{ auth: AuthState<...> }`).
  * @typeParam TRouteConfigExtensions Keys the plugin adds to per-route config (e.g. `{ authentication: { required?: boolean } }`).
  * @typeParam TContextRefinementRules Conditional refinements applied to context types when the effective config matches a `when` predicate.
  */
 // The three parameters are phantom: the body never reads them, but `Server.use`
-// infers them from the alias's type arguments to widen the server's types.
+// infers them from the alias's type arguments to widen the server's types. A
+// plugin keeps them only while its type is written as this alias: a class that
+// `implements ServerPlugin<X>`, or `{ ...plugin }`, contributes nothing.
 /* eslint-disable @typescript-eslint/no-unused-vars -- phantom parameters, see above */
 export type ServerPlugin<
   TContext extends object = {},
@@ -117,10 +149,25 @@ export type ServerPlugin<
   id?: string;
   /**
    * When `true` on the plugin object, duplicate registrations with the same `id`
-   * throw before `listen()` (or during `ServerBuilder.build()`). Only plugin authors
-   * should set this; it is not part of user-facing plugin options.
+   * throw at registration (`use()`, and `ServerBuilder.build()`). Only plugin
+   * authors should set this; it is not part of user-facing plugin options.
    * @default false
    */
   unique?: boolean;
 };
 /* eslint-enable @typescript-eslint/no-unused-vars */
+
+/**
+ * The context fields a plugin adds (`{ auth: AuthState<...> }` for
+ * `AuthenticationPlugin`), for code that names them outside a handler.
+ *
+ * @example
+ * ```ts
+ * export const authPlugin = AuthenticationPlugin({ authenticator });
+ * export type AuthState = InferPluginContext<typeof authPlugin>["auth"];
+ * ```
+ */
+export type InferPluginContext<TPlugin> =
+  TPlugin extends ServerPlugin<infer TContext, object, ContextRefinementRule>
+    ? TContext
+    : never;

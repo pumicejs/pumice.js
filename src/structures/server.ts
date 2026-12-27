@@ -3,7 +3,9 @@ import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import { createAdaptorServer } from "@hono/node-server";
 import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
 import { RouteManager } from "../managers/routes.js";
+import { DEFAULT_BASE_PATH } from "../parser.js";
 import {
   createRouteBuilder,
   type RouteBuilderMethodSelectionStage,
@@ -26,11 +28,15 @@ import type {
 } from "../types/server.js";
 import type { ContextRefinementRule, ServerPlugin } from "../types/plugin.js";
 import { assertUniquePluginRegistration } from "../plugin-registration.js";
-import type { Simplify } from "../types/schema.js";
+import type { Simplify } from "../utils/types.js";
 import type { ClientManifest } from "../client-manifest.js";
-import type { ModelDefinition } from "../types/model.js";
+import type {
+  CheckedModelDefinitions,
+  ModelDefinition,
+} from "../types/model.js";
 import { createApiJsonErrorResponse } from "../http/json-envelope.js";
-import { logInfo } from "../utils/log.js";
+import { requestIdLogSuffix } from "../http/request-id.js";
+import { describeThrown, logError, logInfo } from "../utils/log.js";
 import type { DeepMergeObjects } from "../utils/types.js";
 
 /**
@@ -80,15 +86,14 @@ export class Server<
   private readonly app = new Hono();
   public readonly routes: RouteManager;
   private readonly plugins: ServerPlugin[] = [];
-  private pluginsApplied = false;
   private configState: ServerConfig<TRouteConfigExtensions>;
   /** ISO-8601 of the moment {@link Server.listen} bound the port. */
   private clientManifestListeningSince?: string;
   private loading?: Promise<string[]>;
   /** The HTTP listener from {@link Server.listen}, until {@link Server.close} has stopped it. */
-  private listener?: HttpServer;
+  private listener?: HttpServer | undefined;
   /** Set while {@link Server.close} runs; every caller gets the same promise. */
-  private closing?: Promise<void>;
+  private closing?: Promise<void> | undefined;
   /** The answers under way on the listener, for {@link Server.close}. */
   private readonly answering = new Set<ServerResponse>();
 
@@ -106,7 +111,7 @@ export class Server<
   public constructor(
     options: ServerConstructOptions<TRouteConfigExtensions> = {},
   ) {
-    const basePath = options.basePath ?? "routes";
+    const basePath = options.basePath ?? DEFAULT_BASE_PATH;
     const rootDir = options.rootDir ?? resolve(process.cwd(), "src");
     this.configState = options.config ?? {};
     this.app.notFound(() =>
@@ -115,6 +120,21 @@ export class Server<
         message: getStatusMessage(404),
       }),
     );
+    // Routes answer their own errors (`managers/pipeline.ts`); this is for
+    // what a plugin mounts on the app, so nothing leaves without the envelope.
+    this.app.onError((error, context) => {
+      if (error instanceof HTTPException) {
+        return error.getResponse();
+      }
+      logError(
+        `[UnhandledError] ${context.req.method} ${context.req.path} -> 500 INTERNAL_ERROR${requestIdLogSuffix(context)}`,
+        describeThrown(error),
+      );
+      return createApiJsonErrorResponse(500, {
+        code: "INTERNAL_ERROR",
+        message: getStatusMessage(500),
+      });
+    });
     this.routes = new RouteManager(this.app, rootDir, basePath, {
       defaultRouteConfig: this.configState.routes,
     });
@@ -127,7 +147,7 @@ export class Server<
    * Boots the HTTP server.
    *
    * Performs three steps in order:
-   * 1. Applies every registered plugin (idempotent — repeat calls are no-ops).
+   * 1. Applies every registered plugin, once however often it's called.
    * 2. Walks `<rootDir>/<basePath>` and imports each route / middleware file.
    *    During import, calls to `server.middleware()` / `server.route()` register
    *    handlers against the file currently being loaded.
@@ -154,7 +174,7 @@ export class Server<
     // Without a `createServer` option it's node:http's server, never HTTP/2.
     const listener = createAdaptorServer({
       fetch: this.app.fetch,
-      hostname: options.hostname,
+      ...(options.hostname !== undefined && { hostname: options.hostname }),
     }) as HttpServer;
     // Taken before the first await, so a second listen() in the same tick is refused too.
     this.listener = listener;
@@ -503,7 +523,9 @@ export class Server<
    * ]);
    * ```
    */
-  public models(definitions: readonly ModelDefinition[]): this {
+  public models<const TDefinitions extends readonly ModelDefinition[]>(
+    definitions: CheckedModelDefinitions<TDefinitions>,
+  ): this {
     this.routes.declareModels(definitions, "Server.models");
     return this;
   }
@@ -541,6 +563,7 @@ export class Server<
       routes: mergeRouteConfig(this.configState.routes, config.routes),
     };
     this.routes.setDefaultRouteConfig(this.configState.routes);
+    // The same server; only its type learns the new defaults.
     return this as unknown as Server<
       TContextExtensions,
       TRouteConfigExtensions,
@@ -562,8 +585,12 @@ export class Server<
    * - Hook into the route pipeline via `beforeValidationHooks`.
    * - Refine context types when the route's effective config matches a `when` predicate.
    *
-   * Plugins are applied once during {@link Server.listen}, in registration order.
-   * Plugins marked `unique: true` throw if registered twice with the same `id`.
+   * Plugins are applied once, in registration order, when the server loads
+   * ({@link Server.load}, which {@link Server.listen} calls). Plugins marked
+   * `unique: true` throw if registered twice with the same `id`.
+   *
+   * @throws once the server has started loading: a plugin registered then
+   *   would never be applied.
    *
    * @example
    * ```ts
@@ -591,8 +618,14 @@ export class Server<
     TContextRefinementRules | TPluginContextRefinementRules,
     TDefaultRouteConfig
   > {
+    if (this.loading) {
+      throw new Error(
+        "Server.use: register plugins before load() or listen(); this one would never be applied.",
+      );
+    }
     assertUniquePluginRegistration(this.plugins, plugin, "Server.use");
     this.plugins.push(plugin);
+    // The same server; only its type learns what the plugin adds.
     return this as unknown as Server<
       Simplify<TContextExtensions & TPluginContextExtensions>,
       Simplify<TRouteConfigExtensions & TPluginRouteConfigExtensions>,
@@ -601,19 +634,15 @@ export class Server<
     >;
   }
 
+  /** Applies every plugin, in registration order; {@link Server.load} runs it once. */
   private async applyPlugins(): Promise<void> {
-    if (this.pluginsApplied) {
-      return;
-    }
-
     for (const plugin of this.plugins) {
       await plugin.apply({
+        // A plugin sees the server without this one's type parameters.
         server: this as unknown as Server<object, object, never>,
         app: this.app,
       });
     }
-
-    this.pluginsApplied = true;
   }
 }
 

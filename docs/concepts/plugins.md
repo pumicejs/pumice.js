@@ -39,9 +39,9 @@ const StartTimePlugin: ServerPlugin<
 > = {
   id: "my-app/start-time",
   unique: true,
-  apply({ server, app }) {
+  apply({ app }) {
     app.use(async (c, next) => {
-      (c as any).startedAt = Date.now();
+      Object.assign(c, { startedAt: Date.now() }); // what MyContextExtensions promises
       await next();
     });
   },
@@ -51,6 +51,11 @@ const StartTimePlugin: ServerPlugin<
 A plugin is just an object with three generic slots and an `apply()`
 method. The slots are how it threads its contributions into the type
 system; `apply()` is how it wires runtime behavior.
+
+`server.use()` reads the slots from the plugin's type, so they must be
+written as `ServerPlugin<...>`: the declared type of the object, or the return
+type of its factory. Copying the plugin (`{ ...plugin }`) loses them. To name
+what a plugin adds outside a handler, use `InferPluginContext<typeof plugin>`.
 
 ### Factory vs class
 
@@ -71,8 +76,11 @@ export class CorsPlugin implements ServerPlugin {
 
 Factories let you use generics on the options (e.g.
 `AuthenticationPlugin<TField, TData>` propagates the auth data shape
-through to `c.auth.data`). Classes are nicer when there's no per-instance
-generic to thread.
+through to `c.auth.data`). A class only suits a plugin that adds nothing to
+the types: `implements ServerPlugin<{ trace: Trace }>` checks the class, but
+`server.use(new TracingPlugin())` doesn't see `{ trace: Trace }`, so `c.trace`
+doesn't exist in handlers. A plugin with context fields, config keys or
+refinements is a factory.
 
 ---
 
@@ -110,26 +118,33 @@ After registration, every `.route().config({...})` / `.method().config({...})` /
 `server.config({ routes: {...} })` will type-check that new key.
 
 You typically **read** the effective config inside a `beforeValidationHook`
-attached during `apply()`:
+attached during `apply()`. Typing the hook with your extension types
+`routeConfig`:
 
 ```ts
-apply({ server }) {
-  const routes = (server as any).routes;
-  const original = routes.addFromCurrentFile.bind(routes);
-  routes.addFromCurrentFile = (definition) => original({
-    ...definition,
-    beforeValidationHooks: [
-      ...(definition.beforeValidationHooks ?? []),
-      {
-        order: -500,
-        run: async (context, routeConfig) => {
-          if (routeConfig?.ratelimit === false) return;
-          // ... rate-limit logic
-        },
-      },
-    ],
-  });
-}
+import type { RouteBeforeValidationHook, ServerPlugin } from "pumice.js";
+
+const ratelimitHook: RouteBeforeValidationHook<RatelimitRouteConfigExtension> = {
+  order: -500,
+  run: async (context, routeConfig) => {
+    if (routeConfig?.ratelimit === false) return;
+    // ... rate-limit logic
+  },
+};
+
+const plugin: ServerPlugin<{}, RatelimitRouteConfigExtension> = {
+  apply({ server }) {
+    const original = server.routes.addFromCurrentFile.bind(server.routes);
+    server.routes.addFromCurrentFile = (definition) =>
+      original({
+        ...definition,
+        beforeValidationHooks: [
+          ...(definition.beforeValidationHooks ?? []),
+          ratelimitHook,
+        ],
+      });
+  },
+};
 ```
 
 The pattern of wrapping `routes.addFromCurrentFile` is how both
@@ -204,26 +219,26 @@ twice.
   wrap `server.routes.addFromCurrentFile`, or read `server.config`-state.
 - **`app`** — the underlying Hono app for direct HTTP route mounting.
 
-`apply()` is called **once** when the server boots (during
-`server.listen()`). Plugins are applied in registration order; this matters
-when one plugin reads runtime state another plugin sets up.
+`apply()` is called **once** when the server boots: by `server.load()`,
+which `server.listen()` runs. Plugins are applied in registration order; this
+matters when one plugin reads runtime state another plugin sets up.
 
 ---
 
 ## Pre-validation hooks
 
 The route pipeline runs hooks **before** request body / query / params
-validation. Plugins attach hooks by wrapping `addFromCurrentFile`:
+validation. Plugins attach hooks by wrapping `addFromCurrentFile`, as above:
 
 ```ts
-{
+const hook: RouteBeforeValidationHook<{ thing?: boolean }> = {
   order: -500,                            // lower number = earlier
   run: async (context, routeConfig) => {
     // routeConfig is the effective merged config for this route+method.
     if (routeConfig?.thing === false) return;
     // Either return nothing (continue), or return a Response (short-circuit).
   },
-}
+};
 ```
 
 Useful order conventions:
@@ -244,13 +259,13 @@ response, with errors already turned into theirs. Add it the same way, under
 `aroundHooks`:
 
 ```ts
-{
+const hook: RouteAroundHook = {
   order: 0,                               // lower number = further out
   run: async (context, routeConfig, next) => {
     const response = await next();        // at most once; or answer yourself
     return response;
   },
-}
+};
 ```
 
 It runs inside the directory middlewares and after the body limit, so it may
@@ -263,7 +278,12 @@ read the body through `context.req`. `IdempotencyPlugin` is built on it.
 A small but realistic example combining all four slots:
 
 ```ts
-import type { ServerPlugin, ContextRefinementRule } from "pumice.js";
+import type {
+  ContextRefinementRule,
+  RouteBeforeValidationHook,
+  ServerPlugin,
+} from "pumice.js";
+import type { Context } from "hono";
 import { randomUUID } from "node:crypto";
 
 type TraceContext = { trace: { id: string; sampled: boolean } };
@@ -273,6 +293,15 @@ type TraceRefinement = ContextRefinementRule<
   { trace: { id: string; sampled: true } }    // sampled is `true` (literal)
 >;
 
+// Routes with trace.force: true override the sample decision to always-sampled.
+const forceSampling: RouteBeforeValidationHook<TraceConfig> = {
+  order: 0,
+  run: (c, routeConfig) => {
+    // The middleware below set `c.trace`; Hono's `Context` type doesn't know it.
+    if (routeConfig?.trace?.force) (c as Context & TraceContext).trace.sampled = true;
+  },
+};
+
 export function TracingPlugin(): ServerPlugin<TraceContext, TraceConfig, TraceRefinement> {
   return {
     id: "my-app/tracing",
@@ -280,28 +309,22 @@ export function TracingPlugin(): ServerPlugin<TraceContext, TraceConfig, TraceRe
     apply({ app, server }) {
       // 1. Mount Hono middleware to populate c.trace on every request.
       app.use(async (c, next) => {
-        const sampled = Math.random() < 0.1;
-        (c as any).trace = { id: randomUUID(), sampled };
-        c.header("x-trace-id", (c as any).trace.id);
+        const trace = { id: randomUUID(), sampled: Math.random() < 0.1 };
+        Object.assign(c, { trace });
+        c.header("x-trace-id", trace.id);
         await next();
       });
 
-      // 2. Wrap addFromCurrentFile so routes with trace.force: true
-      //    override the sample decision to always-sampled.
-      const routes = (server as any).routes;
-      const original = routes.addFromCurrentFile.bind(routes);
-      routes.addFromCurrentFile = (def: any) => original({
-        ...def,
-        beforeValidationHooks: [
-          ...(def.beforeValidationHooks ?? []),
-          {
-            order: 0,
-            run: (c: any, routeConfig: TraceConfig | undefined) => {
-              if (routeConfig?.trace?.force) c.trace.sampled = true;
-            },
-          },
-        ],
-      });
+      // 2. Wrap addFromCurrentFile to add the hook to every route.
+      const original = server.routes.addFromCurrentFile.bind(server.routes);
+      server.routes.addFromCurrentFile = (definition) =>
+        original({
+          ...definition,
+          beforeValidationHooks: [
+            ...(definition.beforeValidationHooks ?? []),
+            forceSampling,
+          ],
+        });
     },
   };
 }
@@ -310,16 +333,23 @@ export function TracingPlugin(): ServerPlugin<TraceContext, TraceConfig, TraceRe
 Usage:
 
 ```ts
-server
-  .use(TracingPlugin())
-  .config({ routes: { trace: { force: true } } }); // narrows c.trace.sampled to `true`
+// src/server.ts
+export const server = new ServerBuilder().use(TracingPlugin()).build();
 
 // route file
-server.route().get().handle((c) => {
-  c.trace.id;        // string
-  c.trace.sampled;   // literal `true` thanks to the refinement
-});
+server
+  .route()
+  .get()
+  .config({ trace: { force: true } }) // narrows c.trace.sampled to `true`
+  .handle((c) => {
+    c.trace.id;        // string
+    c.trace.sampled;   // literal `true` thanks to the refinement
+  });
 ```
+
+The server's type changes with each `.use()`: keep the value the chain
+returns, as above. `server.use(TracingPlugin());` on its own line registers
+the plugin, but `server` keeps the type it had, without `c.trace`.
 
 ---
 

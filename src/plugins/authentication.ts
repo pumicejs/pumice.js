@@ -1,6 +1,4 @@
-import type { Context } from "hono";
-import type { RouteDefinition } from "../types/route.js";
-import type { Simplify } from "../types/schema.js";
+import type { Simplify } from "../utils/types.js";
 import {
   isAuthenticationRequired,
   type AuthenticationRouteConfigExtension,
@@ -12,6 +10,10 @@ import type {
   ServerPlugin,
 } from "../types/plugin.js";
 import { createApiJsonErrorResponse } from "../http/json-envelope.js";
+import { addRouteHooks, HOOK_ORDER } from "./route-hooks.js";
+
+/** The context field the auth state goes to when `field` isn't given. */
+const DEFAULT_FIELD = "auth";
 
 /**
  * Options for {@link AuthenticationPlugin}.
@@ -20,14 +22,6 @@ import { createApiJsonErrorResponse } from "../http/json-envelope.js";
  * @typeParam TData Shape of the authenticated user payload (e.g. `{ user: { id: string } }`).
  */
 export type AuthenticationPluginOptions<TField extends string, TData> = {
-  /**
-   * Context field name where auth state will be injected.
-   *
-   * Defaults to `"auth"` → `c.auth`.
-   *
-   * @example `field: "session"` → `c.session.authenticated`, `c.session.data`
-   */
-  field?: TField;
   /**
    * Per-request authenticator.
    *
@@ -40,7 +34,24 @@ export type AuthenticationPluginOptions<TField extends string, TData> = {
    * code can read `c.auth`.
    */
   authenticator: Authenticator<TData>;
-};
+} & (typeof DEFAULT_FIELD extends TField
+  ? {
+      /**
+       * Context field name where auth state will be injected.
+       *
+       * Defaults to `"auth"` → `c.auth`.
+       *
+       * @example `field: "session"` → `c.session.authenticated`, `c.session.data`
+       */
+      field?: TField;
+    }
+  : {
+      /**
+       * Context field name where auth state will be injected: the same name
+       * as `TField`, which the types use, since `c.auth` is the default.
+       */
+      field: TField;
+    });
 
 /**
  * Narrowed {@link AuthState} for routes whose effective config has
@@ -102,7 +113,7 @@ type AuthenticationRequiredContextRule<
  * ```
  */
 export function AuthenticationPlugin<
-  TField extends string = "auth",
+  TField extends string = typeof DEFAULT_FIELD,
   TData = unknown,
 >(
   options: AuthenticationPluginOptions<TField, TData>,
@@ -111,59 +122,28 @@ export function AuthenticationPlugin<
   AuthenticationRouteConfigExtension,
   AuthenticationRequiredContextRule<TField, TData>
 > {
+  const field = options.field ?? DEFAULT_FIELD;
+
   return {
     id: "pumice.js/authentication",
     unique: true,
     apply({ server }) {
-      const field = (options.field ?? "auth") as TField;
-      const routes = (server as { routes: unknown }).routes as {
-        addFromCurrentFile: (
-          definition: RouteDefinition<object, undefined, object, object>,
-        ) => string;
-      };
-
-      const originalAddFromCurrentFile = routes.addFromCurrentFile.bind(routes);
-
-      routes.addFromCurrentFile = (definition) => {
-        return originalAddFromCurrentFile({
-          ...definition,
-          beforeValidationHooks: [
-            ...(definition.beforeValidationHooks ?? []),
-            {
-              order: -1000,
-              run: async (context, routeConfig) => {
-                const authState = await options.authenticator(
-                  context as Context,
-                );
-                (context as unknown as Record<string, unknown>)[field] =
-                  authState;
-
-                if (
-                  isAuthenticationRequired(
-                    routeConfig as
-                      AuthenticationRouteConfigExtension | undefined,
-                  ) &&
-                  !authState.authenticated
-                ) {
-                  return createApiJsonErrorResponse(401, {
-                    code: "UNAUTHORIZED",
-                    message: "Authentication is required for this route.",
-                  });
-                }
-              },
-            },
-          ],
-        });
-      };
+      addRouteHooks<AuthenticationRouteConfigExtension>(server, () => ({
+        beforeValidation: {
+          order: HOOK_ORDER.authentication,
+          run: async (context, routeConfig) => {
+            const authState = await options.authenticator(context);
+            Object.assign(context, { [field]: authState });
+            return isAuthenticationRequired(routeConfig) &&
+              !authState.authenticated
+              ? createApiJsonErrorResponse(401, {
+                  code: "UNAUTHORIZED",
+                  message: "Authentication is required for this route.",
+                })
+              : undefined;
+          },
+        },
+      }));
     },
   };
 }
-
-export type InferAuthenticationContext<TField extends string, TData> = Simplify<
-  Record<TField, AuthState<TData>>
->;
-
-export type AuthenticationHandlerContext<TData> = {
-  context: Context;
-  auth: AuthState<TData>;
-};

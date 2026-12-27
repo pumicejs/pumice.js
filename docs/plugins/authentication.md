@@ -51,7 +51,7 @@ server.use(
 
 | Field | Type | Default | Effect |
 |---|---|---|---|
-| `field` | `string` | `"auth"` | Name of the context field (`c.<field>`). Type-only — the generic value flows through |
+| `field` | `TField` | `"auth"` | Name of the context field the auth state is set on (`c.<field>`). Required when `TField` names another field, so the types and the runtime agree |
 | `authenticator` | `(c: Context) => AuthState<TData> \| Promise<AuthState<TData>>` | — | Required. Per-request authenticator |
 
 ### `authenticator`
@@ -96,9 +96,17 @@ AuthenticationPlugin<"auth", CurrentUser>({ ... });
 
 After this, `c.auth` is typed as `AuthState<CurrentUser>` everywhere.
 
-If you skip the generics, TypeScript infers `<"auth", unknown>` and you'll
-lose precision inside handlers. Always pass `TData` when you have a
-concrete user shape.
+If you skip the generics, TypeScript infers `TField` from `field` (`"auth"`
+without one) and `TData` as `unknown`, and you'll lose precision inside
+handlers. Always pass `TData` when you have a concrete user shape.
+
+To put the state on another field, pass the name both ways: as `TField` for
+the types and as `field` for the runtime. Without `field` it would land on
+`c.auth`, so the call doesn't compile:
+
+```ts
+AuthenticationPlugin<"session", CurrentUser>({ field: "session", authenticator });
+```
 
 ---
 
@@ -115,11 +123,11 @@ server
   .config({ authentication: { required: false } })
   .handle(() => ({ ok: true }));
 
-// Opt out for a public group
-// src/routes/(public)/middleware.ts — empty file is fine; (public)/ is just for organization
-// Inside (public)/, add per-route { required: false }, or
-// keep server defaults strict and put truly public routes outside (public)/.
 ```
+
+For many public routes, the other default may fit better: leave the server's
+`required` unset (`false`) and set `required: true` on the routes that need
+a user.
 
 The effective `authentication.required` is whichever wins after deep-merging
 server defaults + route-level config + method-level config. When that wins,
@@ -169,7 +177,7 @@ server
   .config({ authentication: { required: false } })
   .get()
   .handle((c) => {
-    if (c.auth.authenticated) {
+    if (c.auth.authenticated && c.auth.data) {
       return { tier: c.auth.data.role === "admin" ? "premium" : "personal" };
     }
     return { tier: "anonymous" };
@@ -257,7 +265,8 @@ the returned `AuthState` is honest.
 
 - **`RatelimitPlugin`** — runs at hook order `-500`, after this plugin's
   `-1000`. Per-user dynamic limits can safely read `c.auth.data` inside
-  scope / limit callbacks.
+  scope / limit callbacks; pass it the auth type to have them typed
+  ([Typed callbacks](./ratelimit.md#typed-callbacks)).
 - **`ClientGenerationPlugin` / `DocsPlugin` `authenticator`** — those are
   separate, manifest-level authenticators (used to gate access to
   `/@client` and `/@docs`), unrelated to per-route auth.

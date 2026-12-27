@@ -1,13 +1,16 @@
 import type { RatelimitStateRecord, RatelimitStore } from "./types.js";
 
 /**
- * In-process ratelimit store backed by a `Map`.
+ * In-process ratelimit store backed by a `Map`: the default.
  *
- * Suitable for single-instance deployments. Records are pruned lazily
- * on access, with a periodic sweep to reclaim memory from idle keys.
+ * Suitable for single-instance deployments. Counts live in this process, so
+ * each instance behind a load balancer keeps its own and a restart forgets
+ * them. Records are pruned lazily on access, with a periodic sweep to reclaim
+ * memory from idle keys.
  *
- * For distributed deployments (multiple Node processes) provide a
- * custom {@link RatelimitStore} backed by Redis or similar.
+ * For several instances, pass a {@link RatelimitStore} backed by Redis or
+ * similar to `RatelimitPlugin({ store })`; nothing else changes. Its methods
+ * are async for that reason, though this one never waits.
  */
 export class InMemoryRatelimitStore implements RatelimitStore {
   private readonly buckets = new Map<string, RatelimitStateRecord>();

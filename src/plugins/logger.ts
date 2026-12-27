@@ -1,4 +1,4 @@
-import type { ServerPlugin } from "../types/plugin.js";
+import type { ServerPlugin, ServerPluginContext } from "../types/plugin.js";
 import { requestIdLogSuffix } from "../http/request-id.js";
 import { resolveClientIp, type TrustProxy } from "../utils/client-ip.js";
 
@@ -41,18 +41,24 @@ export type LoggerPluginOptions = {
  * client IP, and user-agent.
  *
  * Mounts as a Hono middleware at `*`, so it observes every request — including
- * 404s and errors. Errors thrown downstream are logged with `error=true` and
- * re-thrown so other error handling continues to work.
+ * 404s and errors.
  *
  * Log lines (single line per event):
  * - `[REQUEST] METHOD /path ip=... ua="..."`
  * - `[RESPONSE] METHOD /path status=... duration_ms=... content_length=...`
+ * - `[RESPONSE] METHOD /path status=... duration_ms=... error=true`, through
+ *   `logger.error`, for an error that escaped a route's own error handling
+ *   (a plugin's endpoint or app-level middleware that threw). An error in a
+ *   route's hooks, middlewares, procedures or handler is answered by the
+ *   framework, which logs each 500 with the stage that failed
+ *   (`[RouteError]`, `[HookError]`, ...), so its line is the ordinary one
+ *   with its status.
  *
- * With `RequestIdPlugin` registered first, both end in `request_id=...`.
+ * With `RequestIdPlugin` registered first, all of them end in `request_id=...`.
  *
- * Client IP resolution follows `x-forwarded-for` (first entry) →
- * `x-real-ip` → `cf-connecting-ip`, so the plugin works behind the common
- * proxy / CDN setups.
+ * The `ip=` is the socket's peer address, or, with `trustProxy`, the client
+ * address the proxies you run wrote into `X-Forwarded-For`; `unknown` without
+ * either (as with `server.fetch()`).
  *
  * @example
  * ```ts
@@ -69,7 +75,7 @@ export type LoggerPluginOptions = {
 export class LoggerPlugin implements ServerPlugin {
   public constructor(private readonly options: LoggerPluginOptions = {}) {}
 
-  public apply({ app }: Parameters<ServerPlugin["apply"]>[0]): void {
+  public apply({ app }: ServerPluginContext): void {
     const logger = this.options.logger ?? console;
     const shouldLogStart = this.options.logRequestStart ?? true;
     const shouldLogEnd = this.options.logResponseEnd ?? true;
@@ -81,6 +87,9 @@ export class LoggerPlugin implements ServerPlugin {
       const userAgent = context.req.header("user-agent") ?? "unknown";
       const clientIp =
         resolveClientIp(context, this.options.trustProxy) ?? "unknown";
+      const responseLine = (fields: string) =>
+        `[RESPONSE] ${method} ${path} ${fields}${requestIdLogSuffix(context)}`;
+      const durationMs = () => Date.now() - startTime;
 
       if (shouldLogStart) {
         logger.info(
@@ -91,23 +100,34 @@ export class LoggerPlugin implements ServerPlugin {
       try {
         await next();
       } catch (error) {
-        const durationMs = Date.now() - startTime;
+        // Hono passes on only what isn't an `Error`; the request fails with it.
         logger.error(
-          `[RESPONSE] ${method} ${path} status=500 duration_ms=${durationMs} error=true${requestIdLogSuffix(context)}`,
+          responseLine(`status=500 duration_ms=${durationMs()} error=true`),
         );
         throw error;
+      }
+
+      // Hono's error handler answered an `Error` from below and left it here.
+      // (Inside a route, `c.error` is the error factory, not an `Error`.)
+      if (context.error instanceof Error) {
+        logger.error(
+          responseLine(
+            `status=${context.res.status} duration_ms=${durationMs()} error=true`,
+          ),
+        );
+        return;
       }
 
       if (!shouldLogEnd) {
         return;
       }
 
-      const durationMs = Date.now() - startTime;
-      const status = context.res.status;
       const contentLength =
         context.res.headers.get("content-length") ?? "unknown";
       logger.info(
-        `[RESPONSE] ${method} ${path} status=${status} duration_ms=${durationMs} content_length=${contentLength}${requestIdLogSuffix(context)}`,
+        responseLine(
+          `status=${context.res.status} duration_ms=${durationMs()} content_length=${contentLength}`,
+        ),
       );
     });
   }

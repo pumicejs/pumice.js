@@ -1,6 +1,12 @@
 /**
  * Test helpers: call a fixture server in-process and read the JSON envelope.
  */
+import { fileURLToPath } from "node:url";
+
+/** An app without routes, for a server a test builds itself. */
+export const EMPTY_APP = fileURLToPath(
+  new URL("./fixtures/apps/empty/", import.meta.url),
+);
 
 type FetchingServer = {
   fetch(request: Request, env?: unknown): Promise<Response>;

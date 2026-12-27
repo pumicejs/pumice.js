@@ -54,6 +54,7 @@ describe("body limit (REVIEW §2.2)", () => {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: streamed(jsonOfSize(2 * MiB)),
+      // Node's fetch needs `duplex` for a stream body; DOM's RequestInit lacks it.
       duplex: "half",
     } as CallInit);
     expect(res.status).toBe(413);
@@ -91,13 +92,17 @@ describe("body limit (REVIEW §2.2)", () => {
     expect(res.body.data).toEqual({ length: 2 * MiB });
   });
 
-  it("follows a server.config() made after the routes loaded", async () => {
+  it("follows a server.config() made after the routes loaded, in the manifest too (P§2.10)", async () => {
     const send = () =>
       call(server, "/json", { method: "POST", json: { text: "hello" } });
+    const statedLimit = () =>
+      server.getClientManifest().routes.find(({ path }) => path === "/json")
+        ?.methods.post?.effectiveConfig["bodyLimit"];
     expect((await send()).status).toBe(200);
     server.config({ routes: { bodyLimit: 5 } });
     try {
       expect((await send()).status).toBe(413);
+      expect(statedLimit()).toBe(5);
     } finally {
       server.config({ routes: { bodyLimit: MiB } });
     }

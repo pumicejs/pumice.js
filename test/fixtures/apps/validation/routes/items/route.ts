@@ -44,6 +44,9 @@ server
         throw new Error("database exploded");
       case "unavailable":
         throw 503;
+      case "redirect":
+        // The types allow only a declared 4xx; untyped code can still throw this.
+        throw c.error({ status: 302 } as never);
       case "created":
         return c.response({ status: 201, data: { name, count } });
       case "raw":

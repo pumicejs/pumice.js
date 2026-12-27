@@ -1,14 +1,16 @@
 import type { RatelimitStateRecord } from "./types.js";
 
 /**
- * Inputs required by every algorithm to evaluate a single request.
+ * Inputs required by every algorithm to evaluate a single request. The plugin
+ * has checked the numbers: `limit` above 0, `timeframeMs` above 0, `cost` 0 or
+ * more, all finite.
  */
 export type AlgorithmEvaluateArgs = {
   record: RatelimitStateRecord | undefined;
   limit: number;
   timeframeMs: number;
   /** Token-bucket capacity. Ignored by other algorithms. */
-  burst?: number;
+  burst?: number | undefined;
   cost: number;
   now: number;
   /** When `false`, just check; do not mutate counters / tokens. */
@@ -24,16 +26,33 @@ export type AlgorithmEvaluation = {
   remaining: number;
   resetAt: number;
   retryAfterMs: number;
-  /** New record to persist (always present, even on rejection, to update windows). */
+  /**
+   * The record to persist, even on rejection, to move windows on: the old one
+   * with the algorithm's new `data` and `expiresAt`, its `blockedUntil` kept.
+   */
   newRecord: RatelimitStateRecord;
 };
 
+/**
+ * One way of counting requests. Pure: it gets the bucket's record and the
+ * time, and returns the answer and the record to write back.
+ */
 export interface RatelimitAlgorithm {
   evaluate(args: AlgorithmEvaluateArgs): AlgorithmEvaluation;
 }
 
 function clampNonNegative(value: number): number {
   return value < 0 ? 0 : value;
+}
+
+/**
+ * The record's `data` as this algorithm wrote it. A bucket's key names its
+ * algorithm (`buildRuleKey`), so no other algorithm writes to it.
+ */
+function dataOf<TData>(
+  record: RatelimitStateRecord | undefined,
+): TData | undefined {
+  return record?.data as TData | undefined;
 }
 
 /**
@@ -45,7 +64,7 @@ export const fixedWindowAlgorithm: RatelimitAlgorithm = {
   evaluate({ record, limit, timeframeMs, cost, now, consume }) {
     type FixedData = { count: number; windowStart: number };
 
-    const previous = record?.data as FixedData | undefined;
+    const previous = dataOf<FixedData>(record);
     const windowStart =
       previous && now - previous.windowStart < timeframeMs
         ? previous.windowStart
@@ -86,7 +105,7 @@ export const slidingWindowAlgorithm: RatelimitAlgorithm = {
       previousCount: number;
     };
 
-    const stored = record?.data as SlidingData | undefined;
+    const stored = dataOf<SlidingData>(record);
     let currentWindowStart = stored?.currentWindowStart ?? now;
     let currentCount = stored?.currentCount ?? 0;
     let previousCount = stored?.previousCount ?? 0;
@@ -149,7 +168,7 @@ export const tokenBucketAlgorithm: RatelimitAlgorithm = {
     const capacity = burst ?? limit;
     const refillRatePerMs = limit / timeframeMs;
 
-    const stored = record?.data as TokenData | undefined;
+    const stored = dataOf<TokenData>(record);
     const lastRefillAt = stored?.lastRefillAt ?? now;
     const previousTokens = stored?.tokens ?? capacity;
 
@@ -194,7 +213,7 @@ export const leakyBucketAlgorithm: RatelimitAlgorithm = {
     type LeakyData = { level: number; lastLeakAt: number };
 
     const drainPerMs = limit / timeframeMs;
-    const stored = record?.data as LeakyData | undefined;
+    const stored = dataOf<LeakyData>(record);
     const lastLeakAt = stored?.lastLeakAt ?? now;
     const previousLevel = stored?.level ?? 0;
 
@@ -235,3 +254,7 @@ export const RATELIMIT_ALGORITHMS = {
 } as const satisfies Record<string, RatelimitAlgorithm>;
 
 export type RatelimitAlgorithmName = keyof typeof RATELIMIT_ALGORITHMS;
+
+/** The algorithm of a rule that names none, unless the plugin's option does. */
+export const DEFAULT_RATELIMIT_ALGORITHM: RatelimitAlgorithmName =
+  "fixed-window";

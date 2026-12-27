@@ -190,7 +190,12 @@ server
   .get()
     .describe("Fetch a user by id")
     .response(UserSchema)
-    .handle(async (c) => db.users.find(c.params.id))
+    .throws({ 404: z.void() })
+    .handle(async (c) => {
+      const user = await db.users.find(c.params.id);
+      if (!user) throw 404;
+      return user;
+    })
   .delete()
     .describe("Delete a user by id")
     .response(z.void())

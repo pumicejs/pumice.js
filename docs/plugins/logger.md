@@ -17,9 +17,12 @@ Two lines per request out of the box:
 [RESPONSE] GET  /users/7 status=200 duration_ms=12 content_length=128
 ```
 
-When a handler throws an uncaught error, the response line includes
-`error=true` and the error is re-thrown so other layers (your own
-`try/catch`, the framework's 500 envelope) keep working.
+An error in a route's hooks, middlewares, procedures or handler is answered by
+the framework, which logs each 500 with the stage that failed (`[RouteError]`,
+`[HookError]`, ...), so its response line is the ordinary one with the status
+sent. An error that escaped every route's own handling, such as one thrown by
+a plugin's endpoint, gets a response line with `error=true`, through
+`logger.error`.
 
 ---
 
@@ -38,7 +41,8 @@ When a handler throws an uncaught error, the response line includes
 |---|---|---|---|
 | `logger` | `{ info(line): void; error(line): void }` | `console` | Where lines go. Swap for pino, winston, etc. |
 | `logRequestStart` | `boolean` | `true` | Emit the `[REQUEST]` line when the request begins |
-| `logResponseEnd` | `boolean` | `true` | Emit the `[RESPONSE]` line when the response finishes |
+| `logResponseEnd` | `boolean` | `true` | Emit the `[RESPONSE]` line when the response finishes. The `error=true` line is emitted either way |
+| `trustProxy` | `boolean \| number` | `false` | Which `X-Forwarded-For` entries the `ip=` field believes; the same option and rules as the rate limiter's [`trustProxy`](./ratelimit.md#plugin-options--ratelimitpluginoptions) |
 
 ### Pipe into a structured logger
 
@@ -96,14 +100,16 @@ Useful when you only care about completed requests + their status.
 - `content_length` reads `Content-Length` from the response headers, or
   `"unknown"` when not set (streaming, redirects, etc.).
 
-### `[RESPONSE]` line — uncaught error
+### `[RESPONSE]` line — an error outside the route pipeline
 
 ```text
-[RESPONSE] <METHOD> <PATH> status=500 duration_ms=<MS> error=true
+[RESPONSE] <METHOD> <PATH> status=<CODE> duration_ms=<MS> error=true
 ```
 
-The original exception is re-thrown after logging, so downstream error
-handlers still see it.
+Written through `logger.error` when an error escaped every route's own
+handling: Hono's error handler answered it (usually with a 500), and
+`status` is what it sent. A thrown value that isn't an `Error` is logged
+with `status=500` and passed on.
 
 ### With request IDs
 

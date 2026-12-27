@@ -1,11 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Context } from "hono";
 import type { ServerPlugin } from "../../types/plugin.js";
-import type { RouteSchema } from "../../types/schema.js";
-import type { RouteDefinition } from "../../types/route.js";
-import { createApiJsonErrorResponse } from "../../http/json-envelope.js";
+import {
+  createApiJsonErrorResponse,
+  isNullBodyStatus,
+} from "../../http/json-envelope.js";
 import { requestIdLogSuffix } from "../../http/request-id.js";
-import { defaultUserId } from "../user-id.js";
+import { logError } from "../../utils/log.js";
+import { addRouteHooks } from "../route-hooks.js";
+import { defaultUserId, isAuthenticated } from "../user-id.js";
 import { InMemoryIdempotencyStore } from "./store.js";
 import type {
   IdempotencyRecord,
@@ -43,7 +46,9 @@ export type IdempotencyPluginOptions = {
   ) => string | undefined | Promise<string | undefined>;
 };
 
+/** How long a response is remembered: a day. */
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
+/** How long a running request holds its key: a minute. */
 const DEFAULT_LOCK_TIMEOUT_MS = 60 * 1000;
 
 /** The methods that change something; repeating the others is harmless. */
@@ -56,9 +61,6 @@ const WRITE_METHODS: ReadonlySet<string> = new Set([
 
 /** 1 to 255 visible ASCII characters. */
 const VALID_KEY = /^[\x21-\x7e]{1,255}$/;
-
-/** Statuses whose `Response` can't be built with a body, not even an empty one. */
-const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304]);
 
 /** The route's settings, or `undefined` when it doesn't honor keys. */
 function resolveSettings(
@@ -77,13 +79,7 @@ function resolveSettings(
  */
 function requireUserId(context: Context): string | undefined {
   const userId = defaultUserId(context);
-  const isAuthenticated =
-    "auth" in context &&
-    typeof context.auth === "object" &&
-    context.auth !== null &&
-    "authenticated" in context.auth &&
-    context.auth.authenticated === true;
-  if (userId === undefined && isAuthenticated) {
+  if (userId === undefined && isAuthenticated(context)) {
     throw new Error(
       "IdempotencyPlugin: the request is authenticated but c.auth.data.user.id is missing; pass the plugin's `userId` option.",
     );
@@ -132,7 +128,7 @@ async function toStoredResponse(
 }
 
 function toResponse(stored: IdempotencyStoredResponse): Response {
-  const body = NULL_BODY_STATUSES.has(stored.status)
+  const body = isNullBodyStatus(stored.status)
     ? null
     : Buffer.from(stored.body, "base64");
   return new Response(body, { status: stored.status, headers: stored.headers });
@@ -253,7 +249,7 @@ export function IdempotencyPlugin(
       try {
         await write;
       } catch (error) {
-        console.error(
+        logError(
           `[IdempotencyStoreError] ${context.req.method} ${context.req.path}${requestIdLogSuffix(context)}`,
           error,
         );
@@ -280,44 +276,33 @@ export function IdempotencyPlugin(
     id: "pumice.js/idempotency",
     unique: true,
     apply({ server }) {
-      const routes = (server as { routes: unknown }).routes as {
-        addFromCurrentFile: (
-          definition: RouteDefinition<object, undefined, object, object>,
-        ) => string;
-      };
-      const originalAddFromCurrentFile = routes.addFromCurrentFile.bind(routes);
-
-      routes.addFromCurrentFile = (definition) => {
-        const { stream } = (definition.schema ?? {}) as RouteSchema;
-        const settings = resolveSettings(
-          definition.config as IdempotencyRouteConfigExtension | undefined,
-        );
+      addRouteHooks<IdempotencyRouteConfigExtension>(server, (route) => {
         // A key has no effect on reads, and a route's config covers all its methods.
         const takesWrites =
-          definition.method === "any" ||
-          WRITE_METHODS.has(definition.method.toUpperCase());
-        if (stream && settings && takesWrites) {
+          route.method === "any" ||
+          WRITE_METHODS.has(route.method.toUpperCase());
+        // The route's own config only: a stream that the server's defaults
+        // turn on is passed on unstored, per request.
+        if (
+          route.schema?.stream &&
+          resolveSettings(route.config) &&
+          takesWrites
+        ) {
           throw new Error(
             "A route with .stream() can't have `idempotency`: a stream isn't stored, so a repeat would run it again.",
           );
         }
-        return originalAddFromCurrentFile({
-          ...definition,
-          aroundHooks: [
-            ...(definition.aroundHooks ?? []),
-            {
-              run: async (context, routeConfig, next) => {
-                const settings = resolveSettings(
-                  routeConfig as IdempotencyRouteConfigExtension | undefined,
-                );
-                return settings && WRITE_METHODS.has(context.req.method)
-                  ? answer(context, settings, next)
-                  : next();
-              },
+        return {
+          around: {
+            run: async (context, routeConfig, next) => {
+              const settings = resolveSettings(routeConfig);
+              return settings && WRITE_METHODS.has(context.req.method)
+                ? answer(context, settings, next)
+                : next();
             },
-          ],
-        });
-      };
+          },
+        };
+      });
     },
   };
 }

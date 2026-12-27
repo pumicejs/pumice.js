@@ -44,10 +44,20 @@ describe("throws declared by a procedure", () => {
     expect(taken.body.data).toEqual({ existingId: "7" });
   });
 
-  it("are checked against their declared data", async () => {
+  it("are checked against their declared data (P§2.5)", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const res = await patch("bad-data");
     expect(res.status).toBe(500);
-    expect(res.body.message).toBe("Thrown error payload validation failed.");
+    expect(res.body).toEqual({
+      code: "INTERNAL_ERROR",
+      message: "An error occurred in a route procedure.",
+    });
+    expect(log).toHaveBeenCalledWith(
+      "[ProcedureError] PATCH /posts/bad-data -> 403 LOCKED",
+      expect.objectContaining({
+        violation: "Its data doesn't match its .throws() declaration.",
+      }),
+    );
   });
 
   it("don't restrict the handler of a route that declares none", async () => {
@@ -157,10 +167,20 @@ describe("throws declared by a middleware", () => {
     expect(post.body.message).toBe("Only staff can file reports.");
   });
 
-  it("are checked against their declared data", async () => {
+  it("are checked against their declared data (P§2.5)", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const res = await reports("GET", "bad-data");
     expect(res.status).toBe(500);
-    expect(res.body.message).toBe("Thrown error payload validation failed.");
+    expect(res.body).toEqual({
+      code: "INTERNAL_ERROR",
+      message: "An error occurred in a middleware.",
+    });
+    expect(log).toHaveBeenCalledWith(
+      "[MiddlewareError] GET /staff/reports -> 403 SUSPENDED",
+      expect.objectContaining({
+        violation: "Its data doesn't match its .throws() declaration.",
+      }),
+    );
   });
 
   it("make its other 4xx undeclared, but not the handler's", async () => {

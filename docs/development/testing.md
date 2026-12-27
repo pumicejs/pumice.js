@@ -19,25 +19,33 @@ free local one.
 - **Pure logic** (path parsing, config merging, rate-limit algorithms, the body-limit
   resolution) is tested directly in `test/units.test.ts`; how schemas are recognised as models
   is tested on the serializer in `test/models.test.ts`, each JSON pinned.
+- **Types** are tested in `test/types/`. Each chain sits in a function that's never called, so
+  `tsc` (which covers `test/**`) checks it and Vitest only sees a function. A call that must not
+  compile is an `// @ts-expect-error <reason>` line. The `docs-*.test.ts` files compile every
+  TypeScript example in the README, `docs/` and the api-* skills: change an example, change its
+  copy there too.
 - **Console noise** from expected 500s is silenced with `vi.spyOn(console, "error")`, and the
-  test asserts the log line.
+  test asserts the log line and what's logged with it.
+- **A server a test builds itself** (to try a plugin or a config) uses `EMPTY_APP` from
+  `test/helpers.ts` as its `rootDir`: an app without routes.
 
 | Fixture app | Covers |
 | --- | --- |
 | `routing` | URL mapping, static-before-dynamic, groups, index files, middleware order and scope, cross-imports |
-| `validation` | body/query/params/headers, coercion, async schemas, envelopes, `throws`, 500 handling |
+| `validation` | body/query/params/headers, coercion, async schemas, envelopes, 204/205, `c.json()`, `throws`, returned `c.error()`, 500 handling in every stage (a throwing schema, a result JSON can't hold, an app-level route) |
 | `procedures` | params merge, use-site config, `applyOnMethods`, procedure errors |
 | `throws`, `throws-conflict` | `.throws()` on a procedure and a middleware, undeclared errors, contradicting declarations |
 | `files` | single and multiple uploads, sizes, counts, types |
 | `limits` | the body limit, in-process and on a real port |
 | `ratelimit`, `ratelimit-proxy` | every algorithm, scope, helper, header, `trustProxy`, `onLimitReached` |
 | `plugins` | authentication, CORS, logger, unique registration |
+| `docs` | the DocsPlugin's groups and tags: unknown references warned once, looping parents, dropped tags |
 | `request-id` | the ID on the context, responses, log lines and through CORS |
 | `idempotency` | repeats, conflicts, users, errors, uploads, binary bodies, a failing store |
 | `streams`, `streams-idempotent` | events, errors before and after the first, pings, `HEAD`, the client leaving, `close()`; declarations that stop the server from loading |
 | `contract` | the manifests (and the committed fixtures, see [contract.md](contract.md)) |
 | `models` | models declared through the builder, refs in bodies and throws, `models` pruned per manifest |
-| `../routes/app` | discovery in a project whose path contains `routes` |
+| `../routes/app` | discovery in a project whose path contains `routes`, with a test file next to a route |
 
 ## Bugs
 

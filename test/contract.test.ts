@@ -1,7 +1,7 @@
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { beforeAll, describe, expect, it } from "vitest";
 import { ClientGenerationPlugin, DocsPlugin, Server } from "pumice.js";
-import { call } from "./helpers.js";
+import { call, EMPTY_APP } from "./helpers.js";
 import { server } from "./fixtures/apps/contract/server.js";
 
 const FIXTURES = new URL("../fixtures/contract/", import.meta.url);
@@ -157,7 +157,7 @@ describe("ClientGenerationPlugin", () => {
 
   it("gates the manifest behind its authenticator", async () => {
     const gated = new Server({
-      rootDir: new URL("./fixtures/apps/empty/", import.meta.url).pathname,
+      rootDir: EMPTY_APP,
     }).use(
       ClientGenerationPlugin({
         path: "/__codegen",
@@ -179,7 +179,12 @@ describe("ClientGenerationPlugin", () => {
 describe("DocsPlugin", () => {
   type Group = {
     name: string;
-    routes: Array<{ path: string; method: string }>;
+    routes: Array<{
+      path: string;
+      method: string;
+      tags?: string[];
+      examples?: unknown[];
+    }>;
     children: Group[];
   };
   const groups = (): Group[] => docsManifest.groups;
@@ -193,6 +198,8 @@ describe("DocsPlugin", () => {
   };
   const routesOf = (name: string) =>
     find(name)?.routes.map((route) => `${route.method} ${route.path}`);
+  const everyRoute = (list = groups()): Group["routes"] =>
+    list.flatMap((group) => [...group.routes, ...everyRoute(group.children)]);
 
   it("groups routes by prefix, with tag-matched child groups first", () => {
     expect(routesOf("media")).toEqual([
@@ -214,8 +221,8 @@ describe("DocsPlugin", () => {
 
   it("documents routes hidden from the client, and leaves out docs.hidden ones", () => {
     expect(routesOf("ops")).toEqual(["get /health"]);
-    expect(JSON.stringify(docsManifest)).not.toContain(
-      '"method":"post","path":"/admin/jobs"',
+    expect(everyRoute()).not.toContainEqual(
+      expect.objectContaining({ path: "/admin/jobs", method: "post" }),
     );
   });
 
@@ -235,9 +242,9 @@ describe("DocsPlugin", () => {
   it("carries tags, summaries, examples and deprecation", () => {
     const post = find("accounts")?.routes.find(
       (route) => route.method === "post",
-    ) as unknown as Record<string, unknown>;
-    expect(post.tags).toEqual(["users", "beta"]);
-    expect(post.examples).toHaveLength(1);
+    );
+    expect(post?.tags).toEqual(["users", "beta"]);
+    expect(post?.examples).toHaveLength(1);
     expect(docsManifest.tags.map((tag: { name: string }) => tag.name)).toEqual([
       "users",
       "beta",
@@ -253,7 +260,7 @@ describe("DocsPlugin", () => {
 
   it("serves at a custom path behind its authenticator", async () => {
     const gated = new Server({
-      rootDir: new URL("./fixtures/apps/empty/", import.meta.url).pathname,
+      rootDir: EMPTY_APP,
     }).use(
       DocsPlugin({
         path: "/__docs",

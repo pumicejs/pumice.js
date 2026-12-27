@@ -1,47 +1,45 @@
+import type { Context } from "hono";
 import type {
   ExplicitRouteResponse,
-  InferRouteResponsePayload,
+  InferImplicitResponsePayload,
+  InferSchemaOr,
+  RouteHandlerContext,
   RouteParamsSchema,
   RouteSchema,
   RouteStreamEvent,
   RouteStreamSchema,
-  Simplify,
-  TypedRouteContextWithParamsValue,
 } from "./schema.js";
 import type { RouteConfig } from "./config.js";
 import type { AnyAppliedRouteProcedure } from "./procedure.js";
-import type { Context } from "hono";
-import type { z } from "zod";
 
-type InferParamsValue<TParamsSchema extends RouteParamsSchema | undefined> =
-  TParamsSchema extends z.ZodTypeAny ? z.infer<TParamsSchema> : unknown;
-
+/** An HTTP method a route can declare; `"any"` matches every method. */
 export type RouteMethod =
   "any" | "get" | "post" | "put" | "patch" | "delete" | "options";
 
-type RouteImplicitReturnPayload<TSchema extends RouteSchema> = [
-  TSchema["response"],
-] extends [undefined]
-  ? unknown
-  : InferRouteResponsePayload<TSchema["response"]>;
-
+/**
+ * What a handler may return: on a `.stream()` route an async iterable of its
+ * events, otherwise a value sent as a 200, a `c.response(...)`, or a raw
+ * `Response` sent as it is.
+ */
 type RouteHandlerReturn<TSchema extends RouteSchema> =
   TSchema["stream"] extends RouteStreamSchema
     ? AsyncIterable<RouteStreamEvent<TSchema["stream"]>>
-    : Simplify<
-        | RouteImplicitReturnPayload<TSchema>
-        | ExplicitRouteResponse<TSchema["response"]>
-        | Response
-      >;
+    : | InferImplicitResponsePayload<TSchema["response"]>
+      | ExplicitRouteResponse<TSchema["response"]>
+      | Response;
 
+/**
+ * A route method's handler, typed by its schema, params, procedures and the
+ * server's plugin fields. `.handle(...)` on the route builder takes one.
+ */
 export type RouteHandler<
   TSchema extends RouteSchema = {},
   TParamsSchema extends RouteParamsSchema | undefined = undefined,
   TContextExtensions extends object = {},
-  TParamsValue = InferParamsValue<TParamsSchema>,
+  TParamsValue = InferSchemaOr<TParamsSchema, unknown>,
   TProcedures extends object = {},
 > = (
-  context: TypedRouteContextWithParamsValue<
+  context: RouteHandlerContext<
     TSchema,
     TParamsValue,
     TProcedures,
@@ -49,9 +47,18 @@ export type RouteHandler<
   >,
 ) => RouteHandlerReturn<TSchema> | Promise<RouteHandlerReturn<TSchema>>;
 
+/**
+ * A plugin's hook that runs before the route's body limit, middlewares and
+ * validation; authentication and rate limiting are built on it. Returning a
+ * `Response` answers the request there.
+ *
+ * A plugin adds one by wrapping `server.routes.addFromCurrentFile` in its
+ * `apply` (see `docs/concepts/plugins.md`).
+ */
 export type RouteBeforeValidationHook<
   TRouteConfigExtensions extends object = {},
 > = {
+  /** Lower runs first; authentication runs at -1000, rate limiting at -500. */
   order?: number;
   /**
    * @param routeConfig The route's effective config, one object for all of its
@@ -71,6 +78,7 @@ export type RouteBeforeValidationHook<
  * read the body.
  */
 export type RouteAroundHook<TRouteConfigExtensions extends object = {}> = {
+  /** Lower is further out. */
   order?: number;
   /**
    * @param routeConfig The route's effective config, one object for all of its
@@ -86,7 +94,9 @@ export type RouteAroundHook<TRouteConfigExtensions extends object = {}> = {
 };
 
 /**
- * Internal route registration unit.
+ * One method of one route, as the route builder registers it at `.handle()`.
+ * Plugins see it when they wrap `server.routes.addFromCurrentFile` to add
+ * their hooks.
  */
 export type RouteDefinition<
   TSchema extends RouteSchema = {},
@@ -99,21 +109,21 @@ export type RouteDefinition<
   /**
    * Optional route-level params schema declared by `.route().params(...)`.
    */
-  params?: TParamsSchema;
+  params?: TParamsSchema | undefined;
   /**
    * Optional schema contract declared by `.schema(...)` or specialized schema methods.
    */
-  schema?: TSchema;
+  schema?: TSchema | undefined;
   /**
    * Optional human-readable description from `.describe(...)`.
    */
-  description?: string;
+  description?: string | undefined;
   /**
    * Optional merged runtime config (route-level + method-level).
    *
    * Method-level config takes precedence over route-level defaults.
    */
-  config?: RouteConfig<TRouteConfigExtensions>;
+  config?: RouteConfig<TRouteConfigExtensions> | undefined;
   /**
    * Optional hooks that execute before request validation.
    *
@@ -134,15 +144,20 @@ export type RouteDefinition<
    * handler. Return values are merged into `c.procedures`. Entries whose
    * `applyOnMethods` excludes the route's method are skipped.
    */
-  procedures?: AnyAppliedRouteProcedure[];
+  procedures?: AnyAppliedRouteProcedure[] | undefined;
 };
 
+/**
+ * The callback the route builder hands each method's definition to at
+ * `.handle()`; `server.route()` passes one that registers it for the file
+ * being loaded.
+ */
 export type RouteRegistration<
   TContextExtensions extends object = {},
   TRouteConfigExtensions extends object = {},
 > = <
   TSchema extends RouteSchema,
-  TParamsSchema extends z.ZodTypeAny | undefined = undefined,
+  TParamsSchema extends RouteParamsSchema | undefined = undefined,
 >(
   definition: RouteDefinition<
     TSchema,

@@ -44,12 +44,15 @@ See [architecture.md](architecture.md). In short:
 ## 4. One source for each thing
 
 - **Share values; never copy them under a new name.** Type helpers live in `utils/types.ts`,
-  schema guards in `schema/guards.ts`, the error-to-response path in one function
-  (`respondToThrown`). A second copy is the moment to extract (`extract-reusable-primitives`).
+  schema guards in `schema/guards.ts`, the error-to-response path in one function (the error
+  responder in `managers/pipeline.ts`), the JSON envelope in `http/json-envelope.ts`. A second
+  copy is the moment to extract (`extract-reusable-primitives`).
 - **Constants that tune behaviour are UPPER_SNAKE**, with a one-line comment saying what they
   mean (`DEFAULT_BODY_LIMIT`, `STACK_DEPTH`).
-- **The framework writes to stdout in one place** (`utils/log.ts`), so a logger option can
-  replace it.
+- **The framework writes to the console in one place** (`utils/log.ts`: `logInfo`, `logWarn`,
+  `logError`), so a logger option can replace it. An error log line reads
+  `[Label] METHOD /path -> status CODE request_id=…`, with the details (the error, its stack, a
+  contract `violation`) as its second argument.
 
 ## 5. Names
 
