@@ -73,6 +73,10 @@ A PR that builds an entry moves it to "Done"; one that finds something new adds 
   `AsyncLocalStorage` after its first `yield`, in its `finally` and in the log line of a late
   error. The connection pulls the events from outside the request, where the stores are empty.
   Tests: `streams.test.ts`.
+- 2026-12-28, `fix/idempotency-body-copies`: `IdempotencyPlugin` compares an upload without copying
+  it; before, a 16 MiB one took 50 MB more. The fingerprints are the same as before, so a key
+  stored by an older version still matches. A body that is nothing but boundaries is hashed
+  faster than before too. Tests: `idempotency.test.ts`.
 - 2026-11-16, `feat/server-close`: `server.close()` (Filip: "add a close"; a method on the
   server, so `listen()` stays free to resolve to its address) and REVIEW §1.4 fixed. `listen()` resolves
   once the port is bound, to its `AddressInfo` (`port: 0` works), rejects on a bind error instead

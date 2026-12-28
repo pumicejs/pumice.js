@@ -1,5 +1,10 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { InMemoryIdempotencyStore, type IdempotencyRecord } from "pumice.js";
+import {
+  hashMultipart,
+  SLICE_BYTES,
+} from "../src/plugins/idempotency/multipart.js";
 import { call, type CallInit } from "./helpers.js";
 import { runs, server } from "./fixtures/apps/idempotency/server.js";
 
@@ -280,5 +285,59 @@ describe("InMemoryIdempotencyStore", () => {
     vi.advanceTimersByTime(60_000);
     await store.claim("new", record("b"), 1000);
     expect([...store["entries"].keys()]).toEqual(["new"]);
+  });
+});
+
+describe("the fingerprint of an upload", () => {
+  const fingerprint = (body: Buffer) => {
+    const hash = createHash("sha256");
+    hashMultipart(hash, body);
+    return hash.digest("hex");
+  };
+
+  /** Two parts, the first of `size` bytes, so its end can be put anywhere. */
+  const uploadOf = (size: number, delimiter: string) =>
+    Buffer.from(
+      `${delimiter}\r\n\r\n${"\xff".repeat(size)}\r\n${delimiter}\r\n\r\nyou\r\n${delimiter}--\r\n`,
+      "latin1",
+    );
+
+  // Stored fingerprints are compared with new ones, across versions too.
+  it("is the hash of the body with `--` for every boundary", () => {
+    const delimiter = "--boundary-1";
+    for (let size = SLICE_BYTES - 40; size < SLICE_BYTES + 40; size++) {
+      const body = uploadOf(size, delimiter);
+      const text = body.toString("latin1").replaceAll(delimiter, "--");
+      expect(fingerprint(body)).toBe(
+        createHash("sha256").update(text, "latin1").digest("hex"),
+      );
+    }
+  });
+
+  it("doesn't depend on the boundary", () => {
+    const size = 5 * SLICE_BYTES;
+    expect(fingerprint(uploadOf(size, "--one"))).toBe(
+      fingerprint(uploadOf(size, "--another-boundary")),
+    );
+    expect(fingerprint(uploadOf(size, "--one"))).not.toBe(
+      fingerprint(uploadOf(size + 1, "--one")),
+    );
+  });
+
+  it("is made without a copy of the body", () => {
+    const body = uploadOf(50 * SLICE_BYTES, "--boundary");
+    const toString = vi.spyOn(Buffer.prototype, "toString");
+    fingerprint(body);
+    const lengths = toString.mock.results.map(({ value }) => value.length);
+    expect(Math.max(0, ...lengths)).toBeLessThan(2 * SLICE_BYTES);
+  });
+
+  it("takes few steps for a body full of boundaries", () => {
+    const body = Buffer.alloc(16 * SLICE_BYTES, "--a");
+    body.write("\r\n", 3);
+    const hash = createHash("sha256");
+    const update = vi.spyOn(hash, "update");
+    hashMultipart(hash, body);
+    expect(update.mock.calls.length).toBeLessThan(100);
   });
 });
