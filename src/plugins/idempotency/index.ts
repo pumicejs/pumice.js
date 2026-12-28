@@ -9,6 +9,7 @@ import { requestIdLogSuffix } from "../../http/request-id.js";
 import { logError } from "../../utils/log.js";
 import { addRouteHooks } from "../route-hooks.js";
 import { defaultUserId, isAuthenticated } from "../user-id.js";
+import { hashMultipart } from "./multipart.js";
 import { InMemoryIdempotencyStore } from "./store.js";
 import type {
   IdempotencyRecord,
@@ -103,14 +104,7 @@ async function fingerprintOf(context: Context): Promise<string> {
   const body = Buffer.from(await context.req.arrayBuffer());
   const contentType = context.req.header("content-type") ?? "";
   if (contentType.toLowerCase().startsWith("multipart/")) {
-    // A retry separates the same parts with a new random boundary, which is
-    // the body's first line.
-    const text = body.toString("latin1");
-    const boundary = text.slice(0, Math.max(0, text.indexOf("\r\n")));
-    hash.update(
-      boundary === "" ? text : text.replaceAll(boundary, "--"),
-      "latin1",
-    );
+    hashMultipart(hash, body);
   } else {
     hash.update(body);
   }
